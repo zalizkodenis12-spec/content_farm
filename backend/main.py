@@ -6,19 +6,32 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .config import FRONTEND_DIST, MEDIA_DIR
+from .automation.cdp_manager import check_cdp_status, launch_live_chrome
+from .automation.playwright_agent import (
+    capture_active_tab_screenshot,
+    launch_google_flow_prompt,
+    open_url_and_capture,
+    scrape_competitors_live,
+)
+from .automation.runner_hub import ChromeBridgeHub, build_connector_zip
+from .config import DEFAULT_CDP_URL, FRONTEND_DIST, MEDIA_DIR, SHOTS_DIR, UPLOADS_DIR
 from .database import Database, utc_now_iso
 from .models import (
     AccountUpdate,
+    BrowserLaunchRequest,
+    BrowserNavigateRequest,
     CollectRequest,
     CompetitorAuthorCreate,
     CompetitorPostCreate,
+    CreateCustomVideoRequest,
+    FlowPromptRequest,
     GenerateVideosRequest,
+    LiveScrapeRequest,
     MetricsUpdateRequest,
     PublicationUpdateRequest,
     PublishRequest,
@@ -29,13 +42,17 @@ from .services.analytics import compute_metrics_summary, export_markdown_report
 from .services.analyzer import analyze_competitors
 from .services.collector import collect_competitors, recompute_author_outliers
 from .services.publisher import (
-    publish_videos,
+    publish_videos_async,
     serialize_publication_row,
     verify_publications_visibility,
 )
 from .services.video_factory import (
+    AVAILABLE_MUSIC_TRACKS,
+    AVAILABLE_VOICES,
     build_platform_adaptations,
+    create_custom_video,
     generate_three_videos,
+    normalize_four_hashtags,
     render_vertical_short_mp4,
     serialize_video_row,
 )
@@ -43,10 +60,10 @@ from .services.video_factory import (
 
 def create_app(db_instance: Database | None = None) -> FastAPI:
     db = db_instance or Database()
+    bridge_hub = ChromeBridgeHub()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        # Bootstrap 52 competitors on fresh DB so the dashboard opens immediately populated
         with db.connect() as conn:
             cnt = conn.execute("SELECT COUNT(*) FROM competitor_authors").fetchone()[0]
         if cnt == 0:
@@ -54,8 +71,8 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         yield
 
     app = FastAPI(
-        title="MindSpace AI — Social Content Agent (TikTok, Instagram, YouTube)",
-        version="1.0.0",
+        title="MindSpace AI — Live Playwright Social Agent (TikTok, Instagram, YouTube)",
+        version="2.0.0",
         lifespan=lifespan,
     )
 
@@ -70,13 +87,16 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
     # ---- HEALTH & OVERVIEW ----
     @app.get("/api/health")
     def health() -> dict[str, Any]:
-        return {"status": "ok", "service": "mindspace-ai-agent", "time": utc_now_iso()}
+        return {"status": "ok", "service": "mindspace-ai-agent-v2", "time": utc_now_iso()}
 
     @app.get("/api/overview")
-    def get_overview() -> dict[str, Any]:
+    async def get_overview() -> dict[str, Any]:
         settings = db.get_settings()
         analysis = analyze_competitors(db)
         metrics = compute_metrics_summary(db)
+        cdp = await check_cdp_status(str(settings.get("cdp_url") or DEFAULT_CDP_URL))
+        remote = bridge_hub.status()
+
         with db.connect() as conn:
             accounts = [dict(r) for r in conn.execute("SELECT * FROM accounts ORDER BY platform ASC").fetchall()]
             videos_count = conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0]
@@ -88,17 +108,22 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             "dry_run": settings["dry_run"],
             "outlier_threshold": settings["outlier_threshold"],
             "comparison_window_hours": settings["comparison_window_hours"],
+            "cdp_url": settings.get("cdp_url", DEFAULT_CDP_URL),
+            "stop_before_publish": bool(settings.get("stop_before_publish", True)),
+            "tiktok_boost_tag": settings.get("tiktok_boost_tag", "#CreatorSearchInsights"),
             "has_openai_key": bool(settings.get("openai_api_key")),
             "has_gemini_key": bool(settings.get("gemini_api_key")),
-            "has_youtube_token": bool(settings.get("youtube_access_token")),
-            "has_tiktok_token": bool(settings.get("tiktok_access_token")),
-            "has_instagram_token": bool(settings.get("instagram_access_token")),
             "has_webhook": bool(settings.get("publish_webhook_url")),
         }
 
         return {
             "niche": settings["niche"],
             "dry_run": settings["dry_run"],
+            "browser": {
+                "cdp_connected": cdp["connected"] or remote["cdp_connected"],
+                "local_cdp": cdp,
+                "remote_runner": remote,
+            },
             "accounts": accounts,
             "pipeline": {
                 "accounts_ready": len(accounts),
@@ -118,8 +143,86 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             },
             "super_result": metrics["super_result"],
             "settings": safe_settings,
-            "logs": db.get_logs(15),
+            "logs": db.get_logs(25),
+            "runs": db.get_runs(15),
         }
+
+    # ---- LIVE BROWSER / PLAYWRIGHT CDP CONTROL ----
+    @app.get("/api/browser/status")
+    async def browser_status() -> dict[str, Any]:
+        settings = db.get_settings()
+        local_cdp = await check_cdp_status(str(settings.get("cdp_url") or DEFAULT_CDP_URL))
+        remote = bridge_hub.status()
+        return {
+            "connected": local_cdp["connected"] or remote["cdp_connected"],
+            "local_cdp": local_cdp,
+            "remote_runner": remote,
+            "runs": db.get_runs(20),
+            "logs": db.get_logs(35),
+        }
+
+    @app.post("/api/browser/launch")
+    def browser_launch(payload: BrowserLaunchRequest) -> dict[str, Any]:
+        res = launch_live_chrome(port=payload.port, start_url=payload.start_url)
+        if res.get("ok"):
+            db.update_settings({"cdp_url": res["cdp_url"]})
+            db.log("browser", f"Открыт живой Chrome (порт {payload.port}): {payload.start_url}", "success")
+        else:
+            db.log("browser", res.get("error", "Ошибка запуска Chrome"), "warning")
+        return res
+
+    @app.post("/api/browser/navigate")
+    async def browser_navigate(payload: BrowserNavigateRequest) -> dict[str, Any]:
+        settings = db.get_settings()
+        return await open_url_and_capture(db, payload.url, cdp_url=str(settings.get("cdp_url") or DEFAULT_CDP_URL))
+
+    @app.post("/api/browser/screenshot")
+    async def browser_screenshot() -> dict[str, Any]:
+        settings = db.get_settings()
+        return await capture_active_tab_screenshot(db, cdp_url=str(settings.get("cdp_url") or DEFAULT_CDP_URL))
+
+    @app.post("/api/browser/google-flow")
+    async def browser_google_flow(payload: FlowPromptRequest) -> dict[str, Any]:
+        settings = db.get_settings()
+        return await launch_google_flow_prompt(
+            db,
+            prompt=payload.prompt,
+            aspect_ratio=payload.aspect_ratio,
+            cdp_url=str(settings.get("cdp_url") or DEFAULT_CDP_URL),
+        )
+
+    @app.get("/api/browser/connector.zip")
+    def download_chrome_bridge_zip(request: Request) -> Response:
+        base_url = str(request.base_url).rstrip("/")
+        data = build_connector_zip(base_url)
+        return Response(
+            content=data,
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="MindSpace_Chrome_Bridge.zip"'},
+        )
+
+    @app.websocket("/ws/runner")
+    async def ws_runner(websocket: WebSocket):
+        await websocket.accept()
+        try:
+            hello = await websocket.receive_json()
+            machine = str(hello.get("machine_name") or "Windows PC")
+            await bridge_hub.register(websocket, machine)
+            db.log("browser", f"Подключён локальный Chrome-мост ({machine}).", "success")
+            while True:
+                msg = await websocket.receive_json()
+                if msg.get("type") == "heartbeat":
+                    bridge_hub.update_heartbeat(
+                        bool(msg.get("cdp_connected")),
+                        str(msg.get("browser") or ""),
+                        list(msg.get("tabs") or []),
+                    )
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            pass
+        finally:
+            await bridge_hub.unregister(websocket)
 
     # ---- ACCOUNTS ----
     @app.get("/api/accounts")
@@ -144,7 +247,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         db.log("accounts", f"Обновлён аккаунт {platform.upper()}: {row['handle']}", "info")
         return dict(row)
 
-    # ---- COMPETITORS & OUTLIERS ----
+    # ---- COMPETITORS & LIVE PLAYWRIGHT SCRAPER ----
     @app.post("/api/competitors/collect")
     def run_collect(payload: CollectRequest) -> dict[str, Any]:
         summary = collect_competitors(
@@ -154,6 +257,19 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             reset_existing=payload.reset_existing,
         )
         return {"summary": summary, "analysis": analyze_competitors(db)}
+
+    @app.post("/api/competitors/scrape-live")
+    async def run_live_scrape(payload: LiveScrapeRequest) -> dict[str, Any]:
+        settings = db.get_settings()
+        res = await scrape_competitors_live(
+            db=db,
+            query=payload.query,
+            platforms=payload.platforms,
+            max_per_platform=payload.max_per_platform,
+            headless=payload.headless,
+            cdp_url=str(settings.get("cdp_url") or DEFAULT_CDP_URL),
+        )
+        return {**res, "analysis": analyze_competitors(db)}
 
     @app.get("/api/competitors")
     def list_competitors(
@@ -170,7 +286,6 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             "duration_asc": "p.duration_sec ASC",
         }
         order_sql = order_map.get(sort, order_map["outlier_desc"])
-
         where: list[str] = []
         params: list[Any] = []
         if platform != "all":
@@ -204,12 +319,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                     params,
                 ).fetchall()
             ]
-
-        return {
-            "authors": authors,
-            "posts": posts,
-            "analysis": analyze_competitors(db),
-        }
+        return {"authors": authors, "posts": posts, "analysis": analyze_competitors(db)}
 
     @app.post("/api/competitors/authors")
     def add_competitor_author(payload: CompetitorAuthorCreate) -> dict[str, Any]:
@@ -238,7 +348,6 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 ),
             )
             row = conn.execute("SELECT * FROM competitor_authors WHERE id = ?", (author_id,)).fetchone()
-        db.log("collector", f"Добавлен автор {payload.handle} ({payload.platform.upper()}).", "info")
         return dict(row)
 
     @app.post("/api/competitors/posts")
@@ -269,7 +378,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                     payload.topic,
                     payload.format,
                     payload.hook_text,
-                    "Добавлено вручную из открытого источника",
+                    "Добавлено вручную",
                     payload.duration_sec,
                     payload.views,
                     payload.likes,
@@ -288,9 +397,45 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             row = conn.execute("SELECT * FROM competitor_posts WHERE id = ?", (post_id,)).fetchone()
         return dict(row)
 
-    @app.get("/api/competitors/analysis")
-    def get_competitor_analysis() -> dict[str, Any]:
-        return analyze_competitors(db)
+    # ---- STUDIO OPTIONS & UPLOADS (CLIPS / CUSTOM MUSIC) ----
+    @app.get("/api/studio/options")
+    def get_studio_options() -> dict[str, Any]:
+        with db.connect() as conn:
+            assets = [dict(r) for r in conn.execute("SELECT * FROM uploaded_assets ORDER BY created_at DESC").fetchall()]
+        return {
+            "voices": AVAILABLE_VOICES,
+            "music_tracks": AVAILABLE_MUSIC_TRACKS,
+            "styles": [
+                {"id": "cartoon_story", "label": "Анимационный мультик / Story"},
+                {"id": "mindful_motion", "label": "Motion-дизайн (дыхание / аура)"},
+                {"id": "clip_montage", "label": "Нарезка и склейка своих клипов / Veo"},
+                {"id": "minimal_cards", "label": "Вирусные карточки-чеклист"},
+                {"id": "veo_ai", "label": "Google Veo / Flow AI"},
+            ],
+            "uploaded_assets": assets,
+        }
+
+    @app.post("/api/assets/upload")
+    async def upload_asset(kind: str = Form(default="clip"), file: UploadFile = File(...)) -> dict[str, Any]:
+        if kind not in ("clip", "music"):
+            raise HTTPException(status_code=400, detail="kind must be clip or music")
+        ext = Path(file.filename or "asset.bin").suffix.lower() or (".mp4" if kind == "clip" else ".mp3")
+        stored = f"{kind}_{uuid.uuid4().hex[:10]}{ext}"
+        dest = UPLOADS_DIR / stored
+        content = await file.read()
+        if len(content) == 0:
+            raise HTTPException(status_code=400, detail="Empty file")
+        dest.write_bytes(content)
+        asset_id = f"ast-{uuid.uuid4().hex[:8]}"
+        now = utc_now_iso()
+        with db.connect() as conn:
+            conn.execute(
+                "INSERT INTO uploaded_assets (id, kind, original_name, stored_name, size_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (asset_id, kind, file.filename or stored, stored, len(content), now),
+            )
+            row = conn.execute("SELECT * FROM uploaded_assets WHERE id = ?", (asset_id,)).fetchone()
+        db.log("studio", f"Загружен файл ({kind}): {file.filename} ({len(content) // 1024} КБ).", "success")
+        return dict(row)
 
     # ---- AI VIDEO STUDIO ----
     @app.get("/api/videos")
@@ -306,8 +451,41 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             count=payload.count,
             render_mp4=payload.render_mp4,
             use_llm=payload.use_llm,
+            style=payload.style,
+            voice=payload.voice,
+            music_mode=payload.music_mode,
+            music_track=payload.music_track,
+            music_volume=payload.music_volume,
+            subtitle_style=payload.subtitle_style,
+            resolution=payload.resolution,
+            duration_sec=payload.duration_sec,
+            use_tts=payload.use_tts,
         )
         return {"videos": videos, "count": len(videos)}
+
+    @app.post("/api/videos/custom")
+    def create_custom_video_route(payload: CreateCustomVideoRequest) -> dict[str, Any]:
+        video = create_custom_video(
+            db=db,
+            topic=payload.topic,
+            custom_prompt=payload.custom_prompt,
+            title=payload.title,
+            style=payload.style,
+            voice=payload.voice,
+            music_mode=payload.music_mode,
+            music_track=payload.music_track,
+            custom_music_file=payload.custom_music_file or "",
+            music_volume=payload.music_volume,
+            subtitle_style=payload.subtitle_style,
+            resolution=payload.resolution,
+            duration_sec=payload.duration_sec,
+            source_clips=payload.source_clips,
+            hashtags_4=payload.hashtags_4,
+            boost=payload.boost.model_dump(),
+            render_mp4=payload.render_mp4,
+            use_tts=True,
+        )
+        return video
 
     @app.put("/api/videos/{video_id}")
     def update_video(video_id: str, payload: VideoUpdateRequest) -> dict[str, Any]:
@@ -323,32 +501,42 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             description = payload.description if payload.description is not None else cur["description"]
             srt = payload.subtitles_srt if payload.subtitles_srt is not None else cur["subtitles_srt"]
             dur = payload.duration_sec if payload.duration_sec is not None else cur["duration_sec"]
-            hashtags = payload.hashtags if payload.hashtags is not None else cur["hashtags"]
-            adaptations = payload.adaptations if payload.adaptations is not None else build_platform_adaptations(title, description, hashtags, dur)
+            hashtags = normalize_four_hashtags(payload.hashtags if payload.hashtags is not None else cur["hashtags"], topic)
+            style = payload.style if payload.style is not None else cur["style"]
+            voice = payload.voice if payload.voice is not None else cur["voice"]
+            music_mode = payload.music_mode if payload.music_mode is not None else cur["music_mode"]
+            music_track = payload.music_track if payload.music_track is not None else cur["music_track"]
+            custom_music_file = payload.custom_music_file if payload.custom_music_file is not None else cur["custom_music_file"]
+            music_volume = payload.music_volume if payload.music_volume is not None else cur["music_volume"]
+            subtitle_style = payload.subtitle_style if payload.subtitle_style is not None else cur["subtitle_style"]
+            resolution = payload.resolution if payload.resolution is not None else cur["resolution"]
+            custom_prompt = payload.custom_prompt if payload.custom_prompt is not None else cur["custom_prompt"]
+            source_clips = payload.source_clips if payload.source_clips is not None else cur["source_clips"]
+            boost = payload.boost.model_dump() if payload.boost is not None else cur["boost"]
+            adaptations = payload.adaptations if payload.adaptations is not None else build_platform_adaptations(title, description, hashtags, dur, boost)
 
             conn.execute(
                 """
                 UPDATE videos
                 SET title=?, topic=?, hook=?, script=?, description=?, subtitles_srt=?,
-                    duration_sec=?, hashtags_json=?, adaptations_json=?, updated_at=?
+                    duration_sec=?, hashtags_json=?, adaptations_json=?,
+                    style=?, voice=?, music_mode=?, music_track=?, custom_music_file=?,
+                    music_volume=?, subtitle_style=?, resolution=?, custom_prompt=?,
+                    source_clips_json=?, boost_json=?, updated_at=?
                 WHERE id=?
                 """,
                 (
-                    title,
-                    topic,
-                    hook,
-                    script,
-                    description,
-                    srt,
-                    dur,
+                    title, topic, hook, script, description, srt, dur,
                     json.dumps(hashtags, ensure_ascii=False),
                     json.dumps(adaptations, ensure_ascii=False),
-                    utc_now_iso(),
-                    video_id,
+                    style, voice, music_mode, music_track, custom_music_file,
+                    music_volume, subtitle_style, resolution, custom_prompt,
+                    json.dumps(source_clips, ensure_ascii=False),
+                    json.dumps(boost, ensure_ascii=False),
+                    utc_now_iso(), video_id,
                 ),
             )
             fresh = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
-        db.log("studio", f"Обновлён сценарий видео #{cur['slot_number']}: «{title}».", "info")
         return serialize_video_row(fresh)
 
     @app.post("/api/videos/{video_id}/render")
@@ -366,6 +554,16 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             srt_text=v["subtitles_srt"],
             duration_sec=v["duration_sec"],
             slot_number=v["slot_number"],
+            style=v["style"],
+            voice=v["voice"],
+            music_mode=v["music_mode"],
+            music_track=v["music_track"],
+            custom_music_file=v["custom_music_file"],
+            music_volume=v["music_volume"],
+            subtitle_style=v["subtitle_style"],
+            resolution=v["resolution"],
+            source_clips=v["source_clips"],
+            use_tts=True,
         )
         with db.connect() as conn:
             conn.execute(
@@ -373,8 +571,17 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 (mp4_name, srt_name, utc_now_iso(), video_id),
             )
             fresh = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
-        db.log("studio", f"Перерендерен MP4-ролик для «{v['title']}».", "success")
+        db.log("studio", f"Перерендерен HD MP4 для «{v['title']}» ({v['style']}, {v['music_mode']}).", "success")
         return serialize_video_row(fresh)
+
+    @app.delete("/api/videos/{video_id}")
+    def delete_video(video_id: str) -> dict[str, Any]:
+        with db.connect() as conn:
+            conn.execute("DELETE FROM publications WHERE video_id = ?", (video_id,))
+            res = conn.execute("DELETE FROM videos WHERE id = ?", (video_id,))
+            if res.rowcount == 0:
+                raise HTTPException(status_code=404, detail="Video not found")
+        return {"deleted": True, "id": video_id}
 
     # ---- PUBLICATIONS ----
     @app.get("/api/publications")
@@ -383,24 +590,34 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             rows = conn.execute(
                 """
                 SELECT p.*, v.title AS video_title, v.slot_number AS video_slot
-                FROM publications p
-                JOIN videos v ON v.id = p.video_id
+                FROM publications p JOIN videos v ON v.id = p.video_id
                 ORDER BY v.slot_number ASC, p.platform ASC
                 """
             ).fetchall()
         return [serialize_publication_row(r) for r in rows]
 
     @app.post("/api/publications/publish")
-    def run_publish(payload: PublishRequest) -> dict[str, Any]:
+    async def run_publish(payload: PublishRequest) -> dict[str, Any]:
         with db.connect() as conn:
             v_count = conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0]
         if v_count == 0:
             generate_three_videos(db, count=3, render_mp4=True, use_llm=False)
-        pubs = publish_videos(
+        boost_override: dict[str, Any] = {
+            "allow_comments": payload.allow_comments,
+            "allow_duet": payload.allow_duet,
+            "allow_stitch": payload.allow_stitch,
+        }
+        if payload.stop_before_publish is not None:
+            boost_override["stop_before_publish"] = payload.stop_before_publish
+        if payload.tiktok_boost_tag is not None:
+            boost_override["tiktok_boost_tag"] = payload.tiktok_boost_tag
+
+        pubs = await publish_videos_async(
             db,
             video_ids=payload.video_ids or None,
             platforms=payload.platforms,
             mode=payload.mode,
+            boost_override=boost_override,
         )
         return {"publications": pubs, "count": len(pubs)}
 
@@ -444,16 +661,8 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 WHERE id=?
                 """,
                 (
-                    payload.views,
-                    payload.likes,
-                    payload.comments,
-                    payload.shares,
-                    payload.saves,
-                    payload.follower_delta,
-                    payload.completion_rate,
-                    payload.window_hours,
-                    now,
-                    pub_id,
+                    payload.views, payload.likes, payload.comments, payload.shares, payload.saves,
+                    payload.follower_delta, payload.completion_rate, payload.window_hours, now, pub_id,
                 ),
             )
             conn.execute(
@@ -465,19 +674,9 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    f"snap-{uuid.uuid4().hex[:10]}",
-                    pub_id,
-                    existing["platform"],
-                    existing["video_id"],
-                    payload.window_hours,
-                    payload.views,
-                    payload.likes,
-                    payload.comments,
-                    payload.shares,
-                    payload.saves,
-                    payload.follower_delta,
-                    payload.completion_rate,
-                    now,
+                    f"snap-{uuid.uuid4().hex[:10]}", pub_id, existing["platform"], existing["video_id"],
+                    payload.window_hours, payload.views, payload.likes, payload.comments, payload.shares,
+                    payload.saves, payload.follower_delta, payload.completion_rate, now,
                 ),
             )
             total_gain = conn.execute(
@@ -496,19 +695,17 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 """,
                 (pub_id,),
             ).fetchone()
-        db.log("metrics", f"Обновлены метрики {pub_id}: {payload.views} просмотров, +{payload.follower_delta} подписчиков.", "info")
         return serialize_publication_row(row)
 
-    # ---- ONE-CLICK FULL AUTOPILOT ----
+    # ---- FULL AUTOPILOT ----
     @app.post("/api/agent/run-full-cycle")
-    def run_full_agent_cycle(render_mp4: bool = Query(default=True)) -> dict[str, Any]:
-        """Run the entire Task #4 pipeline end-to-end: 52 competitors -> outlier analysis -> 3 videos -> 9 publications -> visibility check -> metrics."""
+    async def run_full_agent_cycle(render_mp4: bool = Query(default=True), use_tts: bool = Query(default=True)) -> dict[str, Any]:
         col = collect_competitors(db, target_authors=52)
-        vids = generate_three_videos(db, count=3, render_mp4=render_mp4, use_llm=True)
-        pubs = publish_videos(db, platforms=["tiktok", "instagram", "youtube"], mode="auto")
+        vids = generate_three_videos(db, count=3, render_mp4=render_mp4, use_llm=True, use_tts=use_tts)
+        pubs = await publish_videos_async(db, platforms=["tiktok", "instagram", "youtube"], mode="auto")
         verified = verify_publications_visibility(db, live_http_check=False)
         metrics = compute_metrics_summary(db)
-        db.log("autopilot", "Полный цикл AI-агента завершён: 52 автора → 3 видео → 9 публикаций → проверка видимости → суперрезультат.", "success")
+        db.log("autopilot", "Полный цикл завершён: 52 автора → 3 HD видео → 9 публикаций → проверка видимости → суперрезультат.", "success")
         return {
             "collected": col,
             "videos_count": len(vids),
@@ -532,10 +729,10 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         )
 
     @app.get("/api/export/report.json")
-    def download_json_report() -> dict[str, Any]:
+    async def download_json_report() -> dict[str, Any]:
         return {
             "generated_at": utc_now_iso(),
-            "overview": get_overview(),
+            "overview": await get_overview(),
             "analysis": analyze_competitors(db),
             "videos": list_videos(),
             "publications": list_publications(),
@@ -551,6 +748,11 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             "dry_run": s["dry_run"],
             "outlier_threshold": s["outlier_threshold"],
             "comparison_window_hours": s["comparison_window_hours"],
+            "cdp_url": s.get("cdp_url", DEFAULT_CDP_URL),
+            "stop_before_publish": bool(s.get("stop_before_publish", True)),
+            "tiktok_boost_tag": s.get("tiktok_boost_tag", "#CreatorSearchInsights"),
+            "instagram_boost_tag": s.get("instagram_boost_tag", "#reels"),
+            "youtube_boost_tag": s.get("youtube_boost_tag", "#shorts"),
             "openai_api_key": "••••" + s["openai_api_key"][-4:] if s.get("openai_api_key") else "",
             "gemini_api_key": "••••" + s["gemini_api_key"][-4:] if s.get("gemini_api_key") else "",
             "youtube_api_key": "••••" + s["youtube_api_key"][-4:] if s.get("youtube_api_key") else "",
@@ -573,10 +775,10 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         db.update_settings(patch)
         if "outlier_threshold" in patch:
             recompute_author_outliers(db, threshold=float(patch["outlier_threshold"]))
-        db.log("settings", "Настройки AI-агента и API сохранены.", "info")
+        db.log("settings", "Настройки AI-агента, Playwright и API сохранены.", "info")
         return get_settings_api()
 
-    # ---- MEDIA FILES (MP4 & SRT) ----
+    # ---- MEDIA & SCREENSHOT FILES ----
     @app.get("/api/media/{filename}")
     def serve_media(filename: str) -> FileResponse:
         safe = Path(filename).name
@@ -586,7 +788,15 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         media_type = "video/mp4" if safe.endswith(".mp4") else "text/plain; charset=utf-8"
         return FileResponse(str(target), media_type=media_type, filename=safe)
 
-    # ---- STATIC FRONTEND SPA (FOR RENDER / PRODUCTION) ----
+    @app.get("/api/shots/{filename}")
+    def serve_shot(filename: str) -> FileResponse:
+        safe = Path(filename).name
+        target = SHOTS_DIR / safe
+        if not target.exists() or not target.is_file():
+            raise HTTPException(status_code=404, detail="Screenshot not found")
+        return FileResponse(str(target), media_type="image/png", filename=safe)
+
+    # ---- STATIC FRONTEND SPA ----
     if FRONTEND_DIST.exists():
         assets_dir = FRONTEND_DIST / "assets"
         if assets_dir.exists():
@@ -594,7 +804,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
 
         @app.get("/{full_path:path}")
         def serve_spa(full_path: str):
-            if full_path.startswith("api/"):
+            if full_path.startswith("api/") or full_path.startswith("ws/"):
                 raise HTTPException(status_code=404, detail="Not found")
             candidate = FRONTEND_DIST / full_path
             if full_path and candidate.exists() and candidate.is_file():

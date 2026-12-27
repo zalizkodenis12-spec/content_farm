@@ -2,17 +2,21 @@
 
 @layer base {
   :root {
-    --canvas: #F4FBF6;
+    --canvas: #F3FBF6;
     --surface: #FFFFFF;
-    --border-soft: #D6EFE0;
-    --mint-light: #6CE09F;
-    --mint-primary: #39C87B;
-    --mint-deep: #1F9D5A;
-    --mint-tint: #E9F9EF;
-    --mint-active: #D5F4E2;
-    --ink-primary: #103A24;
-    --ink-secondary: #3E6B52;
-    --ink-muted: #6C947E;
+    --border-soft: #D4EFE0;
+    --border-strong: #9AE6BC;
+    --mint-light: #6CE5A4;
+    --mint-primary: #34C77B;
+    --mint-deep: #1E9E5A;
+    --mint-tint: #EAF9F0;
+    --ink-primary: #0F3B24;
+    --ink-secondary: #3A6A50;
+    --ink-muted: #66917A;
+  }
+
+  * {
+    box-sizing: border-box;
   }
 
   html,
@@ -29,70 +33,175 @@
   }
 }
 
+@layer components {
+  /* Signature GiftKit Card — Crisp White with Whisper-Mint Border & Depth */
+  .gk-card {
+    background-color: #FFFFFF;
+    border: 1px solid #D6EFE0;
+    border-radius: 24px;
+    box-shadow: 0 4px 22px rgba(24, 148, 82, 0.055), 0 1px 2px rgba(15, 59, 36, 0.03);
+  }
+
+  .gk-card-hover {
+    transition: transform 0.16s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+  }
+
+  .gk-card-hover:hover {
+    border-color: #7EE4AC;
+    box-shadow: 0 12px 28px rgba(42, 189, 112, 0.13);
+    transform: translateY(-2px);
+  }
+
+  /* Uniform Precision Button System — Always inside @layer components so Tailwind utilities (hidden, w-full, etc.) win cleanly */
+  .gk-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    height: 42px;
+    padding: 0 16px;
+    border-radius: 14px;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1;
+    white-space: nowrap;
+    user-select: none;
+    cursor: pointer;
+    transition: transform 0.12s ease, box-shadow 0.15s ease, background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+  }
+
+  .gk-btn:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  .gk-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .gk-btn:focus-visible {
+    outline: 2px solid #5CE098;
+    outline-offset: 2px;
+  }
+
+  .gk-btn-sm {
+    height: 34px;
+    padding: 0 12px;
+    border-radius: 11px;
+    font-size: 12px;
+  }
+
+  .gk-btn-lg {
+    height: 46px;
+    padding: 0 22px;
+    border-radius: 16px;
+    font-size: 13.5px;
+  }
+
+  .gk-btn-primary {
+    background: linear-gradient(135deg, #5CE098 0%, #32C374 100%);
+    color: #FFFFFF;
+    border: 1px solid #32C374;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 6px 18px rgba(50, 195, 116, 0.28);
+  }
+
+  .gk-btn-primary:hover:not(:disabled) {
+    background: linear-gradient(135deg, #50DA8F 0%, #28B86A 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 9px 22px rgba(50, 195, 116, 0.36);
+  }
+
+  .gk-btn-white {
+    background-color: #FFFFFF;
+    color: #135E37;
+    border: 1.5px solid #C2EDD4;
+    box-shadow: 0 2px 8px rgba(24, 148, 82, 0.05);
+  }
+
+  .gk-btn-white:hover:not(:disabled) {
+    background-color: #ECFBF2;
+    border-color: #6EE0A0;
+  }
+
+  .gk-btn-tint {
+    background-color: #E8F9EF;
+    color: #136B3D;
+    border: 1px solid #B8EED0;
+  }
+
+  .gk-btn-tint:hover:not(:disabled) {
+    background-color: #D7F4E3;
+    border-color: #7EE4AC;
+  }
+
+  /* Uniform Inputs & Selects — Pixel-perfect baseline alignment & zero duplicate arrows */
+  .gk-input,
+  .gk-select {
+    display: block;
+    height: 42px;
+    width: 100%;
+    padding: 0 14px;
+    border-radius: 14px;
+    background-color: #F6FCF8;
+    border: 1.5px solid #CEEEDB;
+    color: #0F3B24;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 39px;
+    vertical-align: middle;
+    transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .gk-input:focus,
+  .gk-select:focus,
+  .gk-textarea:focus {
+    outline: none;
+    background-color: #FFFFFF;
+    border-color: #34C77B;
+    box-shadow: 0 0 0 3px rgba(52, 199, 123, 0.14);
+  }
+
+  .gk-select {
+    appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    padding-right: 36px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%231E9E5A' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 12px center;
+    background-size: 15px 15px;
+  }
+
+  .gk-select::-ms-expand {
+    display: none;
+  }
+
+  .gk-textarea {
+    display: block;
+    width: 100%;
+    padding: 12px 14px;
+    border-radius: 16px;
+    background-color: #F6FCF8;
+    border: 1.5px solid #CEEEDB;
+    color: #0F3B24;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.5;
+    transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  /* Signature Light-Green Hero Gradient Banner */
+  .gk-hero {
+    background: linear-gradient(135deg, #27B46A 0%, #4CD58B 54%, #82EBB2 100%);
+    box-shadow: 0 14px 34px rgba(39, 180, 106, 0.24);
+  }
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
-}
-
-/* GiftKit-inspired elevated card in strict Light Green & White */
-.mint-card {
-  background-color: #FFFFFF;
-  border: 1px solid #D8F0E1;
-  box-shadow: 0 4px 20px rgba(31, 157, 90, 0.06);
-}
-
-.mint-card-hover {
-  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
-}
-
-.mint-card-hover:hover {
-  border-color: #7EE4AC;
-  box-shadow: 0 10px 26px rgba(57, 200, 123, 0.14);
-  transform: translateY(-1px);
-}
-
-/* GiftKit signature primary CTA button in Light Green */
-.mint-btn-primary {
-  background: linear-gradient(135deg, #5CE098 0%, #34C77B 100%);
-  color: #FFFFFF;
-  box-shadow: 0 6px 18px rgba(52, 199, 123, 0.28);
-  transition: transform 0.12s ease, box-shadow 0.15s ease, opacity 0.15s ease;
-}
-
-.mint-btn-primary:hover {
-  box-shadow: 0 9px 22px rgba(52, 199, 123, 0.38);
-}
-
-.mint-btn-primary:active {
-  transform: scale(0.98);
-}
-
-.mint-btn-primary:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-/* GiftKit secondary white/light-green pill button */
-.mint-btn-soft {
-  background-color: #FFFFFF;
-  color: #155E37;
-  border: 1px solid #BCEAD0;
-  box-shadow: 0 2px 8px rgba(31, 157, 90, 0.05);
-  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
-}
-
-.mint-btn-soft:hover {
-  background-color: #EBFBF1;
-  border-color: #6CE09F;
-}
-
-.mint-btn-soft:active {
-  transform: scale(0.98);
-}
-
-/* GiftKit hero banner in Light Green & White */
-.mint-gradient-banner {
-  background: linear-gradient(135deg, #2EB872 0%, #52D68F 52%, #86EBB4 100%);
-  box-shadow: 0 12px 30px rgba(46, 184, 114, 0.24);
 }
 
 .no-scrollbar::-webkit-scrollbar {

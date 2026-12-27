@@ -19,6 +19,7 @@ class Database:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
+        self._migrate_columns()
         self._ensure_defaults()
 
     @contextmanager
@@ -113,6 +114,17 @@ class Database:
                     video_file TEXT,
                     srt_file TEXT,
                     status TEXT NOT NULL,
+                    style TEXT NOT NULL DEFAULT 'cartoon_story',
+                    voice TEXT NOT NULL DEFAULT 'ru-RU-DmitryNeural',
+                    music_mode TEXT NOT NULL DEFAULT 'replace_builtin',
+                    music_track TEXT NOT NULL DEFAULT 'calm_432hz',
+                    custom_music_file TEXT NOT NULL DEFAULT '',
+                    music_volume REAL NOT NULL DEFAULT 0.22,
+                    subtitle_style TEXT NOT NULL DEFAULT 'capcut_pop',
+                    resolution TEXT NOT NULL DEFAULT 'hd_720',
+                    custom_prompt TEXT NOT NULL DEFAULT '',
+                    source_clips_json TEXT NOT NULL DEFAULT '[]',
+                    boost_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -131,6 +143,8 @@ class Database:
                     restrictions TEXT NOT NULL DEFAULT '',
                     public_url TEXT NOT NULL DEFAULT '',
                     external_post_id TEXT NOT NULL DEFAULT '',
+                    screenshot_file TEXT NOT NULL DEFAULT '',
+                    boost_json TEXT NOT NULL DEFAULT '{}',
                     compliance_ok INTEGER NOT NULL DEFAULT 1,
                     published_at TEXT,
                     verified_at TEXT,
@@ -164,15 +178,68 @@ class Database:
                     FOREIGN KEY (publication_id) REFERENCES publications(id) ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS uploaded_assets (
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    original_name TEXT NOT NULL,
+                    stored_name TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS automation_runs (
+                    id TEXT PRIMARY KEY,
+                    action TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    error_detail TEXT NOT NULL DEFAULT '',
+                    screenshot_file TEXT NOT NULL DEFAULT '',
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT
+                );
+
                 CREATE TABLE IF NOT EXISTS agent_logs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     stage TEXT NOT NULL,
                     level TEXT NOT NULL,
                     message TEXT NOT NULL,
+                    screenshot_file TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
                 """
             )
+
+    def _migrate_columns(self) -> None:
+        """Safely add new columns if upgrading an existing local SQLite DB."""
+        migrations = {
+            "videos": [
+                ("style", "TEXT NOT NULL DEFAULT 'cartoon_story'"),
+                ("voice", "TEXT NOT NULL DEFAULT 'ru-RU-DmitryNeural'"),
+                ("music_mode", "TEXT NOT NULL DEFAULT 'replace_builtin'"),
+                ("music_track", "TEXT NOT NULL DEFAULT 'calm_432hz'"),
+                ("custom_music_file", "TEXT NOT NULL DEFAULT ''"),
+                ("music_volume", "REAL NOT NULL DEFAULT 0.22"),
+                ("subtitle_style", "TEXT NOT NULL DEFAULT 'capcut_pop'"),
+                ("resolution", "TEXT NOT NULL DEFAULT 'hd_720'"),
+                ("custom_prompt", "TEXT NOT NULL DEFAULT ''"),
+                ("source_clips_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("boost_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ],
+            "publications": [
+                ("screenshot_file", "TEXT NOT NULL DEFAULT ''"),
+                ("boost_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ],
+            "agent_logs": [
+                ("screenshot_file", "TEXT NOT NULL DEFAULT ''"),
+            ],
+        }
+        with self.connect() as conn:
+            for table, cols in migrations.items():
+                existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+                for col, decl in cols:
+                    if col not in existing:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
 
     def _ensure_defaults(self) -> None:
         now = utc_now_iso()
@@ -193,7 +260,7 @@ class Database:
                         "MindSpace · Психология и Осознанность",
                         "https://www.tiktok.com/@mindspace.zen",
                         "Психология и духовные практики",
-                        "Спокойный ум за 45 секунд · психология тревоги, дыхание и практики осознанности",
+                        "Спокойный ум за 30 секунд · психология тревоги, дыхание и практики осознанности",
                         "ready",
                         142,
                         0,
@@ -265,20 +332,65 @@ class Database:
                     )
         return self.get_settings()
 
-    def log(self, stage: str, message: str, level: str = "info") -> None:
+    def log(self, stage: str, message: str, level: str = "info", screenshot_file: str = "") -> None:
         with self.connect() as conn:
             conn.execute(
-                "INSERT INTO agent_logs (stage, level, message, created_at) VALUES (?, ?, ?, ?)",
-                (stage, level, message, utc_now_iso()),
+                "INSERT INTO agent_logs (stage, level, message, screenshot_file, created_at) VALUES (?, ?, ?, ?, ?)",
+                (stage, level, message, screenshot_file, utc_now_iso()),
             )
             conn.execute(
-                "DELETE FROM agent_logs WHERE id NOT IN (SELECT id FROM agent_logs ORDER BY id DESC LIMIT 120)"
+                "DELETE FROM agent_logs WHERE id NOT IN (SELECT id FROM agent_logs ORDER BY id DESC LIMIT 200)"
             )
 
-    def get_logs(self, limit: int = 30) -> list[dict[str, Any]]:
+    def get_logs(self, limit: int = 40) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT id, stage, level, message, created_at FROM agent_logs ORDER BY id DESC LIMIT ?",
+                "SELECT id, stage, level, message, screenshot_file, created_at FROM agent_logs ORDER BY id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["screenshot_url"] = f"/api/shots/{d['screenshot_file']}" if d.get("screenshot_file") else None
+            out.append(d)
+        return out
+
+    def record_run(
+        self,
+        run_id: str,
+        action: str,
+        platform: str,
+        status: str,
+        summary: str,
+        error_detail: str = "",
+        screenshot_file: str = "",
+    ) -> None:
+        now = utc_now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO automation_runs (
+                    id, action, platform, status, summary, error_detail, screenshot_file, started_at, finished_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    status=excluded.status,
+                    summary=excluded.summary,
+                    error_detail=excluded.error_detail,
+                    screenshot_file=excluded.screenshot_file,
+                    finished_at=excluded.finished_at
+                """,
+                (run_id, action, platform, status, summary, error_detail, screenshot_file, now, now),
+            )
+
+    def get_runs(self, limit: int = 25) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM automation_runs ORDER BY started_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["screenshot_url"] = f"/api/shots/{d['screenshot_file']}" if d.get("screenshot_file") else None
+            out.append(d)
+        return out

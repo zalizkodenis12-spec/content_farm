@@ -1,36 +1,28 @@
-# MindSpace AI — AI-агент для TikTok, Instagram и YouTube
+# MindSpace AI v2 — Живой Playwright AI-агент для TikTok, Instagram и YouTube
 
-Веб-приложение в стиле GiftKit (палитра: **светло-зелёный и белый**) для полного управления AI-агентом в нише **психологии и духовных практик** на TikTok, Instagram Reels и YouTube Shorts.
+Полноценное многостраничное веб-приложение в стиле GiftKit (палитра: **светло-зелёный и белый**, адаптив для ПК и телефона) с **реальным управлением живым Chrome через Playwright CDP**, **нейронной озвучкой (`edge-tts`)**, **генератором/монтажёром HD-видео**, **Google Flow/Veo мостом** и **буст-публикатором**.
+
+## Почему Render, а не Vercel?
+- **Render (Web Service)** поддерживает постоянный Python-процесс (FastAPI + WebSocket для Chrome-моста), рендер HD-видео через FFmpeg, локальный SQLite и длинные операции без жёстких 10-секундных таймаутов.
+- **Vercel** — serverless-хостинг (нет FFmpeg-рендера долгих роликов, нет постоянного WebSocket-соединения с Chrome-мостом).
+- **Лучшая связка:** задеплоить сайт на **Render** (по готовому `render.yaml`) и скачать прямо из вкладки **«Браузер LIVE»** файл `MindSpace_Chrome_Bridge.zip` (`Запустити_Chrome_Міст.bat`), чтобы облачный сайт управлял вашим реальным открытым окном Chrome на ПК!
 
 ## Возможности
+1. **Браузер LIVE (Playwright + Chrome CDP 9222)** — агент работает прямо в вашем открытом окне Chrome с сохранёнными входами в TikTok Studio, YouTube Studio, Instagram и Google Flow; сохраняет логи и скриншоты каждого шага и каждой ошибки.
+2. **Конкуренты (Playwright LIVE Скрейпер + 52 автора)** — парсит свежие видео по любому запросу прямо из YouTube / TikTok / Instagram, считает медиану автора и аутлайеры (`≥ ×2.5`), даёт выводы по темам, хукам (0–3с), форматам и подаче.
+3. **PRO Видео-Студия** — выбор любой тематики, свободного описания/промпта, 5 стилей (Анимационный мультик / Motion-дизайн / Нарезка и склейка своих клипов и Veo / Карточки / Google Veo), нейронная озвучка `edge-tts` (RU/UA/EN), полный контроль музыки (заменить / свой MP3 / оставить оригинал / заглушить для выбора трека в TikTok/IG), CapCut Pop субтитры, короткое человеческое название + ровно 4 хештега + `#CreatorSearchInsights`.
+4. **Публикатор** — Playwright LIVE публикация в TikTok Studio / YouTube Studio / Instagram, Sandbox, Webhook, настройки буста (комментарии, дуэты, сшивание, пауза перед финальной кнопкой Post), проверка видимости и хранение публичных ссылок.
+5. **Метрики и Суперрезультат** — сравнение роликов за одинаковое окно (48ч), детектор суперрезультата с датой замера и экспорт отчёта (Markdown / JSON).
 
-1. **Управление 3 аккаунтами (TikTok, Instagram, YouTube)** — единая ниша, редактируемые профили, ссылки и статусы.
-2. **Анализ 52+ конкурентов и поиск аутлайеров** — сбор открытых данных (включая публичные YouTube RSS-фиды), расчёт медианы каждого автора, выявление роликов-аутлайеров (≥ ×2.5 к медиане), выводы по темам, первым 3 секундам, форматам, длительности и подаче.
-3. **AI-Видео Студия (3 оригинальных ролика)** — генерация сценариев, субтитров `.srt`, описаний, адаптаций под TikTok / Instagram Reels / YouTube Shorts и **реальный рендер вертикальных 9:16 MP4-видео** с оригинальным royalty-free эмбиентом 432 Гц (Pillow + NumPy + `imageio-ffmpeg`).
-4. **Автопубликация (3 видео × 3 платформы = 9 постов)** — поддержка официальных TikTok Content Posting API v2, Instagram Graph API, YouTube Data API v3, Make/n8n Webhook и безопасного Sandbox-режима, проверка видимости, фиксация ограничений и публичных ссылок.
-5. **Метрики, сравнение за одинаковый период и Суперрезультат** — визуальное сравнение 3 видео на каждой площадке за одно окно (48ч), автоматический детектор суперрезультата с датой замера и экспорт отчёта в **Markdown / JSON**.
-
-## Локальный запуск
-
-```powershell
-pip install -r requirements.txt
-cd frontend
-npm install
-npm run build
-cd ..
-python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
-```
-
-## Запуск автотестов
+## Запуск локально и тесты
 
 ```powershell
+# Тесты (10 тестов: API, аутлайеры, edge-tts, мультик MP4, склейка клипов, Playwright LIVE скрейпер, Chrome Bridge ZIP)
 python -m pytest -v tests/test_api.py
+
+# Запуск веб-приложения локально
+.\start.ps1
+
+# (Опционально) запуск Chrome-моста отдельно
+.\Запустити_Chrome_Міст.bat
 ```
-
-## Деплой на Render
-
-В репозитории уже настроен [`render.yaml`](./render.yaml) (Render Blueprint):
-1. Подключите GitHub-репозиторий на [render.com](https://render.com) → **New → Blueprint** (или **Web Service**).
-2. Build Command: `pip install -r requirements.txt && cd frontend && npm ci && npm run build`
-3. Start Command: `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`
-4. При желании добавьте в Environment Variables: `OPENAI_API_KEY`, `GEMINI_API_KEY`, `YOUTUBE_ACCESS_TOKEN`, `TIKTOK_ACCESS_TOKEN`, `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_USER_ID`, `PUBLISH_WEBHOOK_URL`, `DRY_RUN=false`.

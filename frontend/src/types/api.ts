@@ -1,6 +1,11 @@
 export type Platform = 'tiktok' | 'instagram' | 'youtube';
 
-export type TabKey = 'overview' | 'competitors' | 'studio' | 'publish' | 'metrics';
+export type TabKey = 'overview' | 'browser' | 'competitors' | 'studio' | 'publish' | 'metrics';
+
+export type VideoStyle = 'cartoon_story' | 'mindful_motion' | 'clip_montage' | 'veo_ai' | 'minimal_cards';
+export type MusicMode = 'replace_builtin' | 'replace_custom' | 'keep_with_music' | 'voice_only' | 'muted_for_platform';
+export type SubtitleStyle = 'capcut_pop' | 'minimal_mint' | 'classic_card' | 'none';
+export type ResolutionMode = 'hd_720' | 'fhd_1080';
 
 export interface ToastItem {
   id: string;
@@ -29,7 +34,46 @@ export interface AgentLog {
   stage: string;
   level: string;
   message: string;
+  screenshot_url?: string | null;
   created_at: string;
+}
+
+export interface AutomationRun {
+  id: string;
+  action: string;
+  platform: string;
+  status: string;
+  summary: string;
+  error_detail: string;
+  screenshot_url?: string | null;
+  started_at: string;
+  finished_at?: string;
+}
+
+export interface BrowserTabInfo {
+  id?: string;
+  title: string;
+  url: string;
+}
+
+export interface BrowserStatusResponse {
+  connected: boolean;
+  local_cdp: {
+    connected: boolean;
+    cdp_url: string;
+    browser: string;
+    tabs: BrowserTabInfo[];
+    tabs_count: number;
+  };
+  remote_runner: {
+    remote_runner_connected: boolean;
+    machine_name: string;
+    cdp_connected: boolean;
+    browser?: string;
+    tabs: BrowserTabInfo[];
+  };
+  runs: AutomationRun[];
+  logs: AgentLog[];
 }
 
 export interface SuperResultWinner {
@@ -57,6 +101,19 @@ export interface SuperResultSummary {
 export interface OverviewResponse {
   niche: string;
   dry_run: boolean;
+  browser: {
+    cdp_connected: boolean;
+    local_cdp: {
+      connected: boolean;
+      browser: string;
+      tabs_count: number;
+    };
+    remote_runner: {
+      remote_runner_connected: boolean;
+      machine_name: string;
+      cdp_connected: boolean;
+    };
+  };
   accounts: AccountItem[];
   pipeline: {
     accounts_ready: number;
@@ -80,14 +137,15 @@ export interface OverviewResponse {
     dry_run: boolean;
     outlier_threshold: number;
     comparison_window_hours: number;
+    cdp_url: string;
+    stop_before_publish: boolean;
+    tiktok_boost_tag: string;
     has_openai_key: boolean;
     has_gemini_key: boolean;
-    has_youtube_token: boolean;
-    has_tiktok_token: boolean;
-    has_instagram_token: boolean;
     has_webhook: boolean;
   };
   logs: AgentLog[];
+  runs: AutomationRun[];
 }
 
 export interface CompetitorAuthor {
@@ -193,7 +251,24 @@ export interface PlatformAdaptation {
   aspect_ratio: string;
   safe_zone: string;
   audio_note: string;
+  boost_notes?: string;
   duration_sec: number;
+}
+
+export interface UploadedAsset {
+  id: string;
+  kind: 'clip' | 'music';
+  original_name: string;
+  stored_name: string;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface StudioOptionsResponse {
+  voices: { id: string; label: string }[];
+  music_tracks: { id: string; label: string }[];
+  styles: { id: VideoStyle; label: string }[];
+  uploaded_assets: UploadedAsset[];
 }
 
 export interface VideoItem {
@@ -219,7 +294,7 @@ export interface VideoItem {
   };
   adaptations: Record<Platform, PlatformAdaptation>;
   inspired_by: {
-    post_id: string;
+    post_id?: string;
     handle: string;
     ratio: number;
     reason: string;
@@ -228,6 +303,26 @@ export interface VideoItem {
   video_url: string | null;
   srt_url: string | null;
   status: string;
+  style: VideoStyle;
+  voice: string;
+  music_mode: MusicMode;
+  music_track: string;
+  custom_music_file: string;
+  music_volume: number;
+  subtitle_style: SubtitleStyle;
+  resolution: ResolutionMode;
+  custom_prompt: string;
+  source_clips: string[];
+  boost: {
+    allow_comments?: boolean;
+    allow_duet?: boolean;
+    allow_stitch?: boolean;
+    allow_download?: boolean;
+    tiktok_boost_tag?: string;
+    instagram_boost_tag?: string;
+    youtube_boost_tag?: string;
+    stop_before_publish?: boolean;
+  };
   created_at: string;
   updated_at: string;
 }
@@ -248,6 +343,8 @@ export interface PublicationItem {
   restrictions: string;
   public_url: string;
   external_post_id: string;
+  screenshot_url?: string | null;
+  boost?: Record<string, unknown>;
   compliance_ok: boolean;
   published_at: string | null;
   verified_at: string | null;
@@ -299,6 +396,11 @@ export interface SettingsResponse {
   dry_run: boolean;
   outlier_threshold: number;
   comparison_window_hours: number;
+  cdp_url: string;
+  stop_before_publish: boolean;
+  tiktok_boost_tag: string;
+  instagram_boost_tag: string;
+  youtube_boost_tag: string;
   openai_api_key: string;
   gemini_api_key: string;
   youtube_api_key: string;

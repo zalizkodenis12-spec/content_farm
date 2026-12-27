@@ -3,6 +3,7 @@ import {
   Clock,
   ExternalLink,
   Filter,
+  Globe,
   Loader2,
   Radar,
   RefreshCw,
@@ -11,12 +12,12 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { CompetitorPost, CompetitorsResponse } from '../types/api';
+import type { CompetitorPost, CompetitorsResponse, Platform } from '../types/api';
 import { formatNum, platformShort } from '../utils/format';
 
 interface CompetitorsPageProps {
   onSelectPost: (post: CompetitorPost) => void;
-  onGoStudio: () => void;
+  onGoStudio: (seedPost?: CompetitorPost) => void;
   onNotify: (title: string, message?: string, variant?: 'info' | 'success' | 'warning') => void;
 }
 
@@ -40,13 +41,17 @@ export const CompetitorsPage: React.FC<CompetitorsPageProps> = ({
   const [data, setData] = useState<CompetitorsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [collecting, setCollecting] = useState(false);
+  const [liveScraping, setLiveScraping] = useState(false);
+
+  const [scrapeQuery, setScrapeQuery] = useState('психология тревожность дыхание');
+  const [scrapePlatforms, setScrapePlatforms] = useState<Platform[]>(['youtube', 'tiktok']);
+  const [headlessScrape, setHeadlessScrape] = useState(false);
 
   const [platform, setPlatform] = useState<string>('all');
   const [topic, setTopic] = useState<string>('all');
   const [outliersOnly, setOutliersOnly] = useState<boolean>(true);
   const [search, setSearch] = useState<string>('');
   const [sort, setSort] = useState<string>('outlier_desc');
-  const [ytChannelInput, setYtChannelInput] = useState<string>('');
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -67,32 +72,53 @@ export const CompetitorsPage: React.FC<CompetitorsPageProps> = ({
   }, [platform, topic, outliersOnly, search, sort, onNotify]);
 
   useEffect(() => {
-    const t = window.setTimeout(() => {
-      loadData();
-    }, 180);
+    const t = window.setTimeout(() => loadData(), 160);
     return () => window.clearTimeout(t);
   }, [loadData]);
 
-  const handleCollect = async () => {
-    setCollecting(true);
+  const toggleScrapePlat = (pl: Platform) => {
+    setScrapePlatforms((prev) =>
+      prev.includes(pl) ? (prev.length > 1 ? prev.filter((x) => x !== pl) : prev) : [...prev, pl],
+    );
+  };
+
+  const handleLiveScrape = async () => {
+    setLiveScraping(true);
+    onNotify(
+      'Запущен Playwright LIVE скрейпинг',
+      `Ищем свежие видео по запросу «${scrapeQuery}» в ${scrapePlatforms.join(', ').toUpperCase()}...`,
+      'info',
+    );
     try {
-      const channelIds = ytChannelInput
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const res = await api.collectCompetitors({
-        target_authors: 52,
-        youtube_channel_ids: channelIds,
-        reset_existing: false,
+      const res = await api.scrapeLive({
+        query: scrapeQuery.trim() || 'психология осознанность',
+        platforms: scrapePlatforms,
+        max_per_platform: 10,
+        headless: headlessScrape,
       });
       await loadData();
       onNotify(
-        'База конкурентов обновлена',
-        `Собрано ${res.summary.authors_collected} авторов · ${res.summary.outliers_detected} аутлайеров`,
-        'success',
+        `LIVE-сбор завершён: +${res.scraped_count} видео`,
+        res.errors?.length ? `Предупреждения: ${res.errors[0]}` : `Всего аутлайеров в базе: ${res.outliers_total}`,
+        res.ok ? 'success' : 'warning',
       );
     } catch (e) {
-      onNotify('Ошибка сбора данных', e instanceof Error ? e.message : '', 'warning');
+      onNotify('Ошибка LIVE скрейпинга', e instanceof Error ? e.message : '', 'warning');
+    } finally {
+      setLiveScraping(false);
+    }
+  };
+
+  const handleRefresh52 = async () => {
+    setCollecting(true);
+    try {
+      const res = await api.collectCompetitors({ target_authors: 52, reset_existing: false });
+      await loadData();
+      onNotify(
+        'База 52 авторов обновлена',
+        `Авторов: ${res.summary.authors_collected} · Аутлайеров: ${res.summary.outliers_detected}`,
+        'success',
+      );
     } finally {
       setCollecting(false);
     }
@@ -102,53 +128,96 @@ export const CompetitorsPage: React.FC<CompetitorsPageProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Top Action Strip */}
-      <section className="mint-card rounded-3xl p-4 sm:p-5 space-y-4">
+      {/* Playwright LIVE Scraper Card */}
+      <section className="gk-card p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
-            <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-[#1C9956] uppercase tracking-wider">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#17874C]">
               <Radar className="w-3.5 h-3.5" />
-              <span>Анализ открытых данных · 50+ авторов</span>
+              <span>Playwright LIVE Скрейпер + 52 автора в базе</span>
             </div>
-            <h1 className="font-display text-lg sm:text-xl font-extrabold text-[#103A24] mt-0.5">
-              Сканер конкурентов и детектор аутлайеров
+            <h1 className="font-display text-lg sm:text-xl font-extrabold text-[#0F3B24] mt-0.5">
+              Живой парсинг конкурентов и выявление аутлайеров
             </h1>
             <p className="text-xs text-[#4B7A60]">
-              Сравнение каждой публикации с медианой конкретного автора (порог аутлайера ≥ ×{analysis?.threshold ?? 2.5}).
+              Запустите реальный парсинг любых тем через Playwright в Chrome (скриншоты сохраняются в «Браузер LIVE») или обновите базу из 52 авторов.
             </p>
           </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              value={ytChannelInput}
-              onChange={(e) => setYtChannelInput(e.target.value)}
-              placeholder="YouTube Channel ID (опц., через запятую)"
-              className="h-10 px-3 rounded-xl bg-[#F4FBF6] border border-[#C6EED7] text-xs font-medium text-[#103A24] w-64 focus:outline-none focus:border-[#34C77B]"
-            />
-            <button
-              type="button"
-              disabled={collecting}
-              onClick={handleCollect}
-              className="h-10 px-4 rounded-xl mint-btn-primary text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
-            >
-              {collecting ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
-              <span>{collecting ? 'Сбор...' : 'Обновить 52 автора'}</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={collecting}
+            onClick={handleRefresh52}
+            className="gk-btn gk-btn-white w-full lg:w-auto shrink-0"
+          >
+            {collecting ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4 text-[#22A861]" />}
+            <span>Обновить базу 52 авторов</span>
+          </button>
         </div>
 
-        {/* Summary KPI Strip */}
+        {/* Perfectly Aligned Live Scrape Bar */}
+        <div className="rounded-2xl bg-[#F4FBF6] border border-[#D4EFE0] p-3.5 sm:p-4 space-y-3">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-center">
+            <div className="lg:col-span-5">
+              <input
+                value={scrapeQuery}
+                onChange={(e) => setScrapeQuery(e.target.value)}
+                placeholder="Запрос для живого скрейпинга (любая ниша)..."
+                className="gk-input bg-white"
+              />
+            </div>
+
+            <div className="lg:col-span-4 grid grid-cols-3 gap-1.5">
+              {(['youtube', 'tiktok', 'instagram'] as Platform[]).map((pl) => {
+                const on = scrapePlatforms.includes(pl);
+                return (
+                  <button
+                    key={pl}
+                    type="button"
+                    onClick={() => toggleScrapePlat(pl)}
+                    className={`gk-btn gk-btn-sm w-full ${on ? 'gk-btn-tint border-[#6CE09F]' : 'gk-btn-white'}`}
+                  >
+                    {platformShort(pl)}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="lg:col-span-3">
+              <button
+                type="button"
+                disabled={liveScraping}
+                onClick={handleLiveScrape}
+                className="gk-btn gk-btn-primary w-full"
+              >
+                {liveScraping ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4" />}
+                <span>{liveScraping ? 'Скрейпинг LIVE...' : 'Скрейпить LIVE'}</span>
+              </button>
+            </div>
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#3A6A50] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={!headlessScrape}
+              onChange={(e) => setHeadlessScrape(!e.target.checked)}
+              className="accent-[#32C374] w-4 h-4"
+            />
+            <span>Показывать живое окно Chrome во время скрейпинга (рекомендуется на ПК)</span>
+          </label>
+        </div>
+
+        {/* KPI Row */}
         {analysis && (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             {[
               { label: 'Авторов в базе', val: `${analysis.total_authors}` },
-              { label: 'Аутлайеров выявлено', val: `${analysis.outlier_count} (×${analysis.avg_outlier_ratio})` },
+              { label: 'Аутлайеров (≥×2.5)', val: `${analysis.outlier_count} (ср. ×${analysis.avg_outlier_ratio})` },
               { label: 'Длительность аутлайеров', val: `${analysis.avg_outlier_duration_sec} сек` },
-              { label: 'Обычная длительность', val: `${analysis.avg_baseline_duration_sec} сек` },
+              { label: 'Обычные видео', val: `${analysis.avg_baseline_duration_sec} сек` },
             ].map((s) => (
               <div key={s.label} className="rounded-2xl bg-[#F4FBF6] border border-[#D8F0E1] px-3.5 py-2.5">
-                <div className="text-[10.5px] font-bold text-[#5A856D]">{s.label}</div>
-                <div className="font-display text-base font-extrabold text-[#103A24] tabular-nums mt-0.5">
+                <div className="text-[11px] font-bold text-[#5A856D]">{s.label}</div>
+                <div className="font-display text-base font-extrabold text-[#0F3B24] tabular-nums mt-0.5">
                   {s.val}
                 </div>
               </div>
@@ -157,25 +226,23 @@ export const CompetitorsPage: React.FC<CompetitorsPageProps> = ({
         )}
       </section>
 
-      {/* AI Conclusions: Topics, First Seconds, Formats & Delivery */}
+      {/* AI Conclusions */}
       {analysis && (
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* Top Topics & Hooks */}
-          <div className="mint-card rounded-3xl p-4 sm:p-5 space-y-3.5">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-sm sm:text-base font-extrabold text-[#103A24] flex items-center gap-1.5">
-                <TrendingUp className="w-4 h-4 text-[#27AE67]" />
-                <span>Темы и первые 3 секунды для теста</span>
+          <div className="gk-card p-5 space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-base font-extrabold text-[#0F3B24] flex items-center gap-1.5">
+                <TrendingUp className="w-4.5 h-4.5 text-[#22A861]" />
+                <span>Темы и хуки (0–3 сек) для теста</span>
               </h2>
               <button
                 type="button"
-                onClick={onGoStudio}
-                className="text-[11px] font-extrabold text-[#1C9956] hover:underline cursor-pointer"
+                onClick={() => onGoStudio()}
+                className="gk-btn gk-btn-sm gk-btn-tint"
               >
-                В AI-Студию →
+                В Студию →
               </button>
             </div>
-
             <div className="space-y-2">
               {analysis.top_topics.slice(0, 4).map((t) => (
                 <div
@@ -183,68 +250,57 @@ export const CompetitorsPage: React.FC<CompetitorsPageProps> = ({
                   className="rounded-2xl bg-[#F4FBF6] border border-[#DCF2E4] p-3 flex items-center justify-between gap-3"
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-extrabold text-[#103A24]">{t.topic}</div>
+                    <div className="text-xs font-extrabold text-[#0F3B24]">{t.topic}</div>
                     <div className="text-[11px] text-[#4B7A60] mt-0.5">{t.why_it_works}</div>
                   </div>
-                  <span className="text-xs font-extrabold px-2.5 py-1 rounded-xl bg-white border border-[#9CE9BE] text-[#157343] tabular-nums shrink-0">
+                  <span className="text-xs font-extrabold px-2.5 py-1 rounded-xl bg-white border border-[#9AE6BC] text-[#136B3D] tabular-nums shrink-0">
                     ×{t.avg_outlier_ratio}
                   </span>
                 </div>
               ))}
             </div>
-
-            <div className="pt-1 space-y-2">
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#3E6B52]">
-                Работающие хуки (0–3 сек)
-              </div>
+            <div className="space-y-2 pt-1">
               {analysis.top_hooks.map((h) => (
                 <div key={h.pattern} className="rounded-2xl bg-white border border-[#D8F0E1] p-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-extrabold text-[#103A24]">{h.pattern}</span>
-                    <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-[#E9F9EF] text-[#157343] tabular-nums">
+                    <span className="text-xs font-extrabold text-[#0F3B24]">{h.pattern}</span>
+                    <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-[#E8F9EF] text-[#136B3D] tabular-nums">
                       {h.avg_lift}
                     </span>
                   </div>
-                  <p className="text-[11.5px] font-semibold text-[#1F9D5A] mt-1">«{h.example}»</p>
+                  <p className="text-[11.5px] font-semibold text-[#1B9955] mt-1">«{h.example}»</p>
                   <p className="text-[11px] text-[#4B7A60] mt-0.5">{h.recommendation}</p>
                 </div>
               ))}
             </div>
           </div>
 
-          {/* Formats & Delivery Rules */}
-          <div className="mint-card rounded-3xl p-4 sm:p-5 space-y-3.5">
-            <h2 className="font-display text-sm sm:text-base font-extrabold text-[#103A24] flex items-center gap-1.5">
-              <Sparkles className="w-4 h-4 text-[#27AE67]" />
-              <span>Форматы, длительность и подача</span>
+          <div className="gk-card p-5 space-y-3.5">
+            <h2 className="font-display text-base font-extrabold text-[#0F3B24] flex items-center gap-1.5">
+              <Sparkles className="w-4.5 h-4.5 text-[#22A861]" />
+              <span>Форматы, хронометраж и подача</span>
             </h2>
-
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {analysis.top_formats.slice(0, 4).map((f) => (
                 <div key={f.format} className="rounded-2xl bg-[#F4FBF6] border border-[#DCF2E4] p-3">
                   <div className="flex items-center justify-between gap-1.5">
-                    <span className="text-[11.5px] font-extrabold text-[#103A24] leading-tight">
-                      {f.format}
-                    </span>
-                    <span className="text-[11px] font-extrabold text-[#1C9956] tabular-nums shrink-0">
+                    <span className="text-xs font-extrabold text-[#0F3B24] leading-tight">{f.format}</span>
+                    <span className="text-xs font-extrabold text-[#17874C] tabular-nums shrink-0">
                       ×{f.avg_outlier_ratio}
                     </span>
                   </div>
-                  <div className="text-[10.5px] font-semibold text-[#5A856D] mt-1 tabular-nums">
+                  <div className="text-[11px] font-semibold text-[#5A856D] mt-1 tabular-nums">
                     {f.outlier_count} аутл. · ~{f.avg_duration_sec}с · сохр. {f.save_rate_pct}%
                   </div>
                 </div>
               ))}
             </div>
-
             <div className="space-y-2 pt-1">
               {analysis.delivery_insights.map((ins) => (
                 <div key={ins.dimension} className="rounded-2xl bg-white border border-[#D8F0E1] p-3">
-                  <div className="text-xs font-extrabold text-[#157343]">{ins.dimension}</div>
-                  <p className="text-[11.5px] text-[#103A24] mt-0.5 leading-snug">{ins.finding}</p>
-                  <p className="text-[11px] font-semibold text-[#3E6B52] mt-1">
-                    → {ins.action}
-                  </p>
+                  <div className="text-xs font-extrabold text-[#136B3D]">{ins.dimension}</div>
+                  <p className="text-[11.5px] text-[#0F3B24] mt-0.5 leading-snug">{ins.finding}</p>
+                  <p className="text-[11px] font-semibold text-[#3A6A50] mt-1">→ {ins.action}</p>
                 </div>
               ))}
             </div>
@@ -252,36 +308,34 @@ export const CompetitorsPage: React.FC<CompetitorsPageProps> = ({
         </section>
       )}
 
-      {/* GiftKit Filter Bar */}
-      <section className="mint-card rounded-3xl p-3.5 sm:p-4 space-y-3">
-        <div className="flex flex-col md:flex-row items-stretch md:items-center gap-2.5">
-          {/* Search */}
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-[#5A856D] absolute left-3.5 top-1/2 -translate-y-1/2" />
+      {/* Uniform Filter Bar */}
+      <section className="gk-card p-4 space-y-3">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
+          <div className="md:col-span-4 relative">
+            <Search className="w-4 h-4 text-[#5A856D] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Поиск по @автору, теме или хуку..."
-              className="w-full h-10 pl-10 pr-3 rounded-xl bg-[#F4FBF6] border border-[#D8F0E1] text-xs font-medium text-[#103A24] focus:outline-none focus:border-[#34C77B]"
+              className="gk-input pl-10"
             />
           </div>
 
-          {/* Platform Pills */}
-          <div className="flex items-center gap-1 bg-[#F2FBF5] p-1 rounded-xl border border-[#D8F0E1]">
+          <div className="md:col-span-4 grid grid-cols-4 gap-1 bg-[#F3FBF6] p-1 rounded-2xl border border-[#D4EFE0] h-[42px]">
             {[
               { k: 'all', label: 'Все' },
               { k: 'tiktok', label: 'TikTok' },
-              { k: 'instagram', label: 'Instagram' },
-              { k: 'youtube', label: 'YouTube' },
+              { k: 'instagram', label: 'IG' },
+              { k: 'youtube', label: 'YT' },
             ].map((pl) => (
               <button
                 key={pl.k}
                 type="button"
                 onClick={() => setPlatform(pl.k)}
-                className={`h-8 px-3 rounded-lg text-[11.5px] font-bold transition-all cursor-pointer ${
+                className={`h-full rounded-xl text-xs font-bold transition-all cursor-pointer ${
                   platform === pl.k
-                    ? 'bg-white text-[#157343] shadow-xs border border-[#A9ECC6]'
-                    : 'text-[#4B7A60] hover:text-[#103A24]'
+                    ? 'bg-white text-[#136B3D] shadow-xs border border-[#9AE6BC]'
+                    : 'text-[#4E7E64] hover:text-[#0F3B24]'
                 }`}
               >
                 {pl.label}
@@ -289,44 +343,37 @@ export const CompetitorsPage: React.FC<CompetitorsPageProps> = ({
             ))}
           </div>
 
-          {/* Outliers Toggle */}
-          <button
-            type="button"
-            onClick={() => setOutliersOnly((v) => !v)}
-            className={`h-10 px-3.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 border ${
-              outliersOnly
-                ? 'bg-[#39C87B] text-white border-[#34C77B] shadow-xs'
-                : 'bg-white text-[#155E37] border-[#C6EED7] hover:bg-[#EBFBF1]'
-            }`}
-          >
-            <Filter className="w-3.5 h-3.5" />
-            <span>Только аутлайеры</span>
-          </button>
+          <div className="md:col-span-2">
+            <button
+              type="button"
+              onClick={() => setOutliersOnly((v) => !v)}
+              className={`gk-btn w-full ${outliersOnly ? 'gk-btn-primary' : 'gk-btn-white'}`}
+            >
+              <Filter className="w-3.5 h-3.5" />
+              <span>Аутлайеры</span>
+            </button>
+          </div>
 
-          {/* Sort */}
-          <select
-            value={sort}
-            onChange={(e) => setSort(e.target.value)}
-            className="h-10 px-3 rounded-xl bg-white border border-[#C6EED7] text-xs font-bold text-[#103A24] focus:outline-none cursor-pointer"
-          >
-            <option value="outlier_desc">Сорт: Макс. ×аутлайер</option>
-            <option value="views_desc">Сорт: Просмотры</option>
-            <option value="er_desc">Сорт: Вовлечённость (ER)</option>
-            <option value="duration_asc">Сорт: Короткие сначала</option>
-          </select>
+          <div className="md:col-span-2">
+            <select value={sort} onChange={(e) => setSort(e.target.value)} className="gk-select">
+              <option value="outlier_desc">Макс. ×рост</option>
+              <option value="views_desc">Просмотры</option>
+              <option value="er_desc">Вовлечённость</option>
+              <option value="duration_asc">Короткие</option>
+            </select>
+          </div>
         </div>
 
-        {/* Topic Pills */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
           {TOPICS.map((tp) => (
             <button
               key={tp}
               type="button"
               onClick={() => setTopic(tp)}
-              className={`h-7 px-3 rounded-full text-[11px] font-bold shrink-0 transition-all cursor-pointer border ${
+              className={`h-8 px-3.5 rounded-full text-xs font-bold shrink-0 transition-all cursor-pointer border ${
                 topic === tp
-                  ? 'bg-[#E9F9EF] text-[#157343] border-[#6CE09F]'
-                  : 'bg-white text-[#4B7A60] border-[#DCF2E4] hover:border-[#9CE9BE]'
+                  ? 'bg-[#E8F9EF] text-[#136B3D] border-[#6CE09F]'
+                  : 'bg-white text-[#4B7A60] border-[#DCF2E4] hover:border-[#9AE6BC]'
               }`}
             >
               {tp === 'all' ? 'Все темы' : tp}
@@ -335,70 +382,64 @@ export const CompetitorsPage: React.FC<CompetitorsPageProps> = ({
         </div>
       </section>
 
-      {/* Posts Grid (GiftKit Card Style) */}
+      {/* Cards Grid */}
       {loading ? (
-        <div className="mint-card rounded-3xl p-10 flex items-center justify-center gap-2 text-sm font-bold text-[#3E6B52]">
-          <Loader2 className="w-4 h-4 animate-spin text-[#34C77B]" />
+        <div className="gk-card p-10 flex items-center justify-center gap-2 text-sm font-bold text-[#3A6A50]">
+          <Loader2 className="w-4 h-4 animate-spin text-[#32C374]" />
           <span>Загружаем публикации конкурентов...</span>
         </div>
       ) : (
-        <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+        <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {(data?.posts || []).slice(0, 48).map((post) => (
             <div
               key={post.id}
               onClick={() => onSelectPost(post)}
-              className="mint-card mint-card-hover rounded-3xl p-4 cursor-pointer flex flex-col justify-between gap-3"
+              className="gk-card gk-card-hover p-4 cursor-pointer flex flex-col justify-between gap-3"
             >
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[10.5px] font-extrabold px-2 py-0.5 rounded-lg bg-[#E9F9EF] text-[#157343] border border-[#BCEAD0]">
+                    <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-lg bg-[#E8F9EF] text-[#136B3D] border border-[#B8EED0] shrink-0">
                       {platformShort(post.platform)}
                     </span>
-                    <span className="text-[11px] font-bold text-[#4B7A60] truncate">
-                      {post.author_handle}
-                    </span>
+                    <span className="text-xs font-bold text-[#4B7A60] truncate">{post.author_handle}</span>
                   </div>
                   <span
-                    className={`text-[11px] font-extrabold px-2.5 py-0.5 rounded-full tabular-nums shrink-0 ${
+                    className={`text-xs font-extrabold px-2.5 py-0.5 rounded-full tabular-nums shrink-0 ${
                       post.is_outlier
-                        ? 'bg-[#39C87B] text-white'
-                        : 'bg-[#F2FBF5] text-[#4B7A60] border border-[#D8F0E1]'
+                        ? 'bg-[#34C77B] text-white'
+                        : 'bg-[#F3FBF6] text-[#4B7A60] border border-[#D4EFE0]'
                     }`}
                   >
                     ×{post.outlier_ratio}
                   </span>
                 </div>
 
-                <h3 className="font-display text-[13.5px] font-extrabold text-[#103A24] leading-snug line-clamp-2">
+                <h3 className="font-display text-sm font-extrabold text-[#0F3B24] leading-snug line-clamp-2">
                   {post.hook_text}
                 </h3>
 
-                <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-semibold text-[#4B7A60]">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#4B7A60]">
                   <span className="px-2 py-0.5 rounded-md bg-[#F4FBF6] border border-[#E0F3E7]">
                     {post.topic}
                   </span>
                   <span className="px-2 py-0.5 rounded-md bg-[#F4FBF6] border border-[#E0F3E7]">
                     {post.format}
                   </span>
-                  <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-[#F4FBF6] border border-[#E0F3E7] tabular-nums">
-                    <Clock className="w-3 h-3 text-[#27AE67]" />
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F4FBF6] border border-[#E0F3E7] tabular-nums">
+                    <Clock className="w-3 h-3 text-[#22A861]" />
                     {post.duration_sec}с
                   </span>
                 </div>
               </div>
 
-              <div className="pt-2.5 border-t border-[#E6F5EC] flex items-center justify-between gap-2 text-xs">
+              <div className="pt-3 border-t border-[#E6F5EC] flex items-center justify-between gap-2 text-xs">
                 <div className="tabular-nums">
-                  <span className="font-display font-extrabold text-[#103A24]">
-                    {formatNum(post.views)}
-                  </span>
-                  <span className="text-[11px] text-[#5A856D] ml-1">
-                    (мед. {formatNum(post.author_median_views)})
-                  </span>
+                  <span className="font-display font-extrabold text-[#0F3B24]">{formatNum(post.views)}</span>
+                  <span className="text-[11px] text-[#5A856D] ml-1">(мед. {formatNum(post.author_median_views)})</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-extrabold text-[#1C9956] tabular-nums">
+                  <span className="text-[11px] font-extrabold text-[#17874C] tabular-nums">
                     ER {post.engagement_rate}%
                   </span>
                   <a
@@ -406,7 +447,7 @@ export const CompetitorsPage: React.FC<CompetitorsPageProps> = ({
                     target="_blank"
                     rel="noreferrer"
                     onClick={(e) => e.stopPropagation()}
-                    className="w-7 h-7 rounded-lg bg-[#F4FBF6] hover:bg-[#E2F7EA] border border-[#D8F0E1] flex items-center justify-center text-[#157343]"
+                    className="w-8 h-8 rounded-xl bg-[#F4FBF6] hover:bg-[#E2F7EA] border border-[#D4EFE0] flex items-center justify-center text-[#136B3D]"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>

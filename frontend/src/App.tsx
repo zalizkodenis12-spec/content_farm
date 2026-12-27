@@ -4,6 +4,7 @@ import { BottomNav } from './components/BottomNav';
 import { DetailDrawer } from './components/DetailDrawer';
 import { ToastAlerts } from './components/ToastAlerts';
 import { TopHeader } from './components/TopHeader';
+import { BrowserPage } from './pages/BrowserPage';
 import { CompetitorsPage } from './pages/CompetitorsPage';
 import { MetricsSettingsPage } from './pages/MetricsSettingsPage';
 import { OverviewPage } from './pages/OverviewPage';
@@ -17,6 +18,7 @@ export const App: React.FC = () => {
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [autopilotBusy, setAutopilotBusy] = useState(false);
   const [selectedPost, setSelectedPost] = useState<CompetitorPost | null>(null);
+  const [studioSeedPost, setStudioSeedPost] = useState<CompetitorPost | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const dismissToast = useCallback((id: string) => {
@@ -57,26 +59,26 @@ export const App: React.FC = () => {
     setAutopilotBusy(true);
     notify(
       'Запущен полный цикл AI-агента',
-      'Анализ 52 авторов → генерация 3 MP4 видео → 9 публикаций → проверка видимости...',
+      '52 конкурента → 3 HD видео с нейронной озвучкой → 9 постов с #CreatorSearchInsights → проверка видимости...',
       'info',
     );
     try {
-      const res = await api.runFullCycle(true);
+      const res = await api.runFullCycle(true, true);
       await loadOverview();
       notify(
         'Полный цикл завершён!',
-        `Создано ${res.videos_count} видео, опубликовано ${res.publications_count} постов, проверено ${res.verified_count}.`,
+        `Создано ${res.videos_count} HD видео, опубликовано ${res.publications_count} постов, проверено ${res.verified_count}.`,
         'success',
       );
     } catch (e) {
-      notify('Ошибка автопилота', e instanceof Error ? e.message : 'Попробуйте снова', 'warning');
+      notify('Ошибка автопилота', e instanceof Error ? e.message : '', 'warning');
     } finally {
       setAutopilotBusy(false);
     }
   };
 
   return (
-    <div className="min-h-screen w-full bg-[#F4FBF6] flex flex-col overflow-x-clip relative">
+    <div className="min-h-screen w-full bg-[#F3FBF6] flex flex-col overflow-x-clip relative">
       <ToastAlerts toasts={toasts} onDismiss={dismissToast} />
 
       <TopHeader
@@ -100,16 +102,24 @@ export const App: React.FC = () => {
           />
         )}
 
+        {activeTab === 'browser' && (
+          <BrowserPage onReloadOverview={loadOverview} onNotify={notify} />
+        )}
+
         {activeTab === 'competitors' && (
           <CompetitorsPage
             onSelectPost={setSelectedPost}
-            onGoStudio={() => setActiveTab('studio')}
+            onGoStudio={(post) => {
+              if (post) setStudioSeedPost(post);
+              setActiveTab('studio');
+            }}
             onNotify={notify}
           />
         )}
 
         {activeTab === 'studio' && (
           <StudioPage
+            seedPost={studioSeedPost}
             onGoPublish={() => setActiveTab('publish')}
             onReloadOverview={loadOverview}
             onNotify={notify}
@@ -120,6 +130,7 @@ export const App: React.FC = () => {
           <PublishPage
             onReloadOverview={loadOverview}
             onGoMetrics={() => setActiveTab('metrics')}
+            onGoBrowser={() => setActiveTab('browser')}
             onNotify={notify}
           />
         )}
@@ -133,12 +144,16 @@ export const App: React.FC = () => {
         activeTab={activeTab}
         onChange={setActiveTab}
         pubsCount={overview?.pipeline.publications_count ?? 0}
+        chromeLive={Boolean(overview?.browser?.cdp_connected)}
       />
 
       <DetailDrawer
         post={selectedPost}
         onClose={() => setSelectedPost(null)}
-        onUseInStudio={() => setActiveTab('studio')}
+        onUseInStudio={(post) => {
+          setStudioSeedPost(post);
+          setActiveTab('studio');
+        }}
       />
     </div>
   );

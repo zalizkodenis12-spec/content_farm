@@ -7,10 +7,11 @@ venv/
 *.db
 *.sqlite3
 
-# Generated media (recreated dynamically)
-data/media/*.mp4
-data/media/*.srt
-data/media/*.wav
+# Generated media, shots, uploads & browser profile
+data/media/*
+data/shots/*
+data/uploads/*
+data/chrome_agent_profile/
 data/app.db
 
 # Node / Frontend
