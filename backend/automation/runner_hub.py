@@ -149,11 +149,37 @@ def build_connector_zip(server_base_url: str) -> bytes:
         zf.writestr("MindSpaseAi_Chrome_Bridge/Запустити_Chrome_Міст.bat", bat_content)
         zf.writestr(
             "MindSpaseAi_Chrome_Bridge/README.txt",
-            f"Расширение в браузер устанавливать НЕ нужно!\n\n"
-            f"1. Распакуйте архив в любую папку на ПК.\n"
-            f"2. Запустите двойным кликом Запустити_Chrome_Міст.bat.\n"
-            f"   (Скрипт сам установит httpx/websockets/playwright, откроет ваш Google Chrome на порту 9222 и подключится к {server_base_url}.)\n"
-            f"3. Войдите один раз в Google (для Flow), TikTok, Instagram или YouTube в открывшемся окне Chrome.\n"
-            f"4. На сайте статус станет зелёным «Подключён» — можно по очереди генерировать 4-секундные сцены в Google Flow, парсить TikTok/IG и заливать видео.\n",
+            f"1. Распакуйте архив и запустите Запустити_Chrome_Міст.bat.\n"
+            f"2. Подключится к {server_base_url}.\n",
+        )
+    return buf.getvalue()
+
+
+def build_chrome_extension_zip(server_base_url: str) -> bytes:
+    """Package the Manifest V3 Chrome Extension pre-configured for the live MindSpaseAi server URL."""
+    ext_dir = BASE_DIR / "chrome_extension"
+    clean_base = server_base_url.rstrip("/")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for file_path in sorted(ext_dir.rglob("*")):
+            if not file_path.is_file():
+                continue
+            rel = file_path.relative_to(ext_dir).as_posix()
+            arc_name = f"MindSpaseAi_Chrome_Extension/{rel}"
+            if rel == "default_server.js":
+                zf.writestr(
+                    arc_name,
+                    f'// Auto-configured default MindSpaseAi server URL\nconst DEFAULT_SERVER_URL = "{clean_base}";\n',
+                )
+            else:
+                zf.write(file_path, arc_name)
+        zf.writestr(
+            "MindSpaseAi_Chrome_Extension/ИНСТРУКЦИЯ.txt",
+            f"Установка расширения MindSpaseAi в Google Chrome (Режим разработчика):\n\n"
+            f"1. Распакуйте эту папку в удобное место (не удаляйте её после установки).\n"
+            f"2. Откройте в Chrome адрес: chrome://extensions\n"
+            f"3. В правом верхнем углу включите переключатель «Режим разработчика».\n"
+            f"4. Нажмите «Загрузить распакованное расширение» и выберите папку MindSpaseAi_Chrome_Extension.\n"
+            f"5. На иконке расширения появится зелёный значок ON — ваш Chrome автоматически подключён к {clean_base}!\n",
         )
     return buf.getvalue()

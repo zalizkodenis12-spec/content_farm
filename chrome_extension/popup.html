@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MindSpaseAi</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="card">
+      <div class="header">
+        <div class="brand">
+          <div class="logo">✦</div>
+          <div class="brand-name">MindSpaseAi</div>
+        </div>
+        <span id="badge" class="badge">...</span>
+      </div>
+
+      <div id="statusText" class="status-box">Проверка подключения...</div>
+      <div id="jobText" class="job-text">Ожидание команд с сайта</div>
+
+      <label class="field">
+        <span>Адрес сайта MindSpaseAi</span>
+        <input id="serverInput" type="text" placeholder="https://content-farm.onrender.com" />
+      </label>
+
+      <div class="presets">
+        <button id="presetRender" type="button" class="btn btn-tint">Render (облако)</button>
+        <button id="presetLocal" type="button" class="btn btn-tint">Localhost (8000)</button>
+      </div>
+
+      <button id="saveBtn" type="button" class="btn btn-primary">Сохранить и подключиться</button>
+
+      <div class="links">
+        <button id="openSiteBtn" type="button" class="btn btn-white">Открыть сайт</button>
+        <button id="openFlowBtn" type="button" class="btn btn-white">Google Flow</button>
+      </div>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

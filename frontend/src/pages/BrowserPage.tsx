@@ -249,13 +249,13 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
           <div className="space-y-1">
             <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#17874C]">
               <Globe className="w-3.5 h-3.5" />
-              <span>Живой Chrome · Управление в одном окне без расширений</span>
+              <span>Живой Chrome · Управление через расширение Chrome (Manifest V3)</span>
             </div>
             <h1 className="font-display text-lg sm:text-2xl font-extrabold text-[#0F3B24]">
-              Браузер LIVE и Chrome-Мост (порт 9222)
+              Браузер LIVE и расширение MindSpaseAi для Chrome
             </h1>
             <p className="text-xs sm:text-sm text-[#4B7A60] max-w-2xl">
-              Агент управляет вашим реальным Google Chrome: поочерёдно генерирует 4-секундные клипы в Google Flow, парсит TikTok/Instagram и заливает видео с вашими сессиями.
+              Установите расширение MindSpaseAi через «Режим разработчика» в Chrome — сайт подключится к вашему браузеру и будет сам генерировать 4-секундные сцены в Google Flow, парсить TikTok/Instagram и заливать видео.
             </p>
           </div>
 
@@ -279,24 +279,24 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
           </div>
         </div>
 
-        {/* Clear 3-Step Guide when Chrome-Bridge is not connected */}
+        {/* Clear 3-Step Chrome Extension Developer Mode Install Guide */}
         {!status?.connected && (
-          <div className="rounded-2xl bg-[#F4FBF6] border border-[#C2EED5] p-4 space-y-2">
+          <div className="rounded-2xl bg-[#F4FBF6] border border-[#C2EED5] p-4 space-y-2.5">
             <div className="text-xs font-extrabold text-[#0F3B24]">
-              Расширение в браузер устанавливать НЕ нужно — подключение за 30 секунд:
+              Установка расширения MindSpaseAi в Google Chrome (Режим разработчика · 30 секунд):
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs text-[#3A6A50]">
               <div className="rounded-xl bg-white border border-[#DCF2E4] p-3">
-                <span className="font-extrabold text-[#157E46]">1. Скачайте Chrome-Мост (.zip)</span>
-                <p className="mt-1">Нажмите кнопку ниже и распакуйте архив в любую папку на вашем Windows ПК.</p>
+                <span className="font-extrabold text-[#157E46]">1. Скачайте расширение (.zip)</span>
+                <p className="mt-1">Нажмите зелёную кнопку «Расширение Chrome (.zip)» ниже и распакуйте папку на ПК.</p>
               </div>
               <div className="rounded-xl bg-white border border-[#DCF2E4] p-3">
-                <span className="font-extrabold text-[#157E46]">2. Запустите Запустити_Chrome_Міст.bat</span>
-                <p className="mt-1">Скрипт сам установит нужные пакеты, откроет ваш Google Chrome (порт 9222) и подключится к этому сайту.</p>
+                <span className="font-extrabold text-[#157E46]">2. Загрузите в chrome://extensions</span>
+                <p className="mt-1">Включите «Режим разработчика» (справа сверху) → «Загрузить распакованное расширение» → выберите папку.</p>
               </div>
               <div className="rounded-xl bg-white border border-[#DCF2E4] p-3">
-                <span className="font-extrabold text-[#157E46]">3. Статус станет зелёным «Подключён»</span>
-                <p className="mt-1">После этого сайт сможет напрямую управлять вашим Chrome: Google Flow по 4с, TikTok/IG и заливка видео.</p>
+                <span className="font-extrabold text-[#157E46]">3. Появится значок ON</span>
+                <p className="mt-1">Статус выше станет зелёным «Подключён» — работают Google Flow по 4с, парсинг TikTok/IG, заливка и скриншоты.</p>
               </div>
             </div>
           </div>
@@ -305,12 +305,12 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
         {/* Action Buttons Row */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           <a
-            href="/api/browser/connector.zip"
-            download="MindSpaseAi_Chrome_Bridge.zip"
-            className={`gk-btn w-full ${!isLocalHost ? 'gk-btn-primary' : 'gk-btn-tint'}`}
+            href="/api/browser/extension.zip"
+            download="MindSpaseAi_Chrome_Extension.zip"
+            className="gk-btn gk-btn-primary w-full"
           >
             <Download className="w-4 h-4" />
-            <span>Chrome-Мост (.zip для ПК)</span>
+            <span>Расширение Chrome (.zip)</span>
           </a>
 
           {isLocalHost && (
@@ -318,7 +318,7 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
               type="button"
               disabled={busyAction !== null}
               onClick={handleLaunchChrome}
-              className="gk-btn gk-btn-primary w-full"
+              className="gk-btn gk-btn-tint w-full"
             >
               {busyAction === 'launch' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Monitor className="w-4 h-4" />}
               <span>Открыть Chrome (9222)</span>

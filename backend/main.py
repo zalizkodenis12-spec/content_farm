@@ -20,7 +20,7 @@ from .automation.playwright_agent import (
     run_google_flow_sequence,
     scrape_competitors_live,
 )
-from .automation.runner_hub import ChromeBridgeHub, build_connector_zip
+from .automation.runner_hub import ChromeBridgeHub, build_chrome_extension_zip, build_connector_zip
 from .config import DEFAULT_CDP_URL, FRONTEND_DIST, MEDIA_DIR, SHOTS_DIR, UPLOADS_DIR
 from .database import Database, utc_now_iso
 from .models import (
@@ -413,14 +413,31 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             cdp_url=str(settings.get("cdp_url") or DEFAULT_CDP_URL),
         )
 
+    @app.get("/api/browser/extension.zip")
+    def download_chrome_extension_zip(request: Request) -> Response:
+        base_url = str(request.base_url).rstrip("/")
+        # Respect Render HTTPS reverse proxy header
+        proto = request.headers.get("x-forwarded-proto")
+        if proto == "https" and base_url.startswith("http://"):
+            base_url = "https://" + base_url[len("http://"):]
+        data = build_chrome_extension_zip(base_url)
+        return Response(
+            content=data,
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="MindSpaseAi_Chrome_Extension.zip"'},
+        )
+
     @app.get("/api/browser/connector.zip")
     def download_chrome_bridge_zip(request: Request) -> Response:
         base_url = str(request.base_url).rstrip("/")
+        proto = request.headers.get("x-forwarded-proto")
+        if proto == "https" and base_url.startswith("http://"):
+            base_url = "https://" + base_url[len("http://"):]
         data = build_connector_zip(base_url)
         return Response(
             content=data,
             media_type="application/zip",
-            headers={"Content-Disposition": 'attachment; filename="MindSpace_Chrome_Bridge.zip"'},
+            headers={"Content-Disposition": 'attachment; filename="MindSpaseAi_Chrome_Bridge.zip"'},
         )
 
     @app.websocket("/ws/runner")

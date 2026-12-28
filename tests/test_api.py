@@ -404,6 +404,31 @@ def test_google_flow_4sec_sequential_scene_planner(client: TestClient):
         assert "no on-screen text" in sc["prompt"].lower()
 
 
+def test_chrome_extension_zip_manifest_and_files(client: TestClient):
+    """Verify Manifest V3 Chrome Extension ZIP builds cleanly with valid manifest & icons."""
+    import json
+
+    z = client.get("/api/browser/extension.zip")
+    assert z.status_code == 200
+    zf = zipfile.ZipFile(io.BytesIO(z.content))
+    names = set(zf.namelist())
+    required = {
+        "MindSpaseAi_Chrome_Extension/manifest.json",
+        "MindSpaseAi_Chrome_Extension/background.js",
+        "MindSpaseAi_Chrome_Extension/default_server.js",
+        "MindSpaseAi_Chrome_Extension/popup.html",
+        "MindSpaseAi_Chrome_Extension/popup.css",
+        "MindSpaseAi_Chrome_Extension/popup.js",
+        "MindSpaseAi_Chrome_Extension/icons/icon16.png",
+        "MindSpaseAi_Chrome_Extension/icons/icon48.png",
+        "MindSpaseAi_Chrome_Extension/icons/icon128.png",
+    }
+    assert required.issubset(names)
+    manifest = json.loads(zf.read("MindSpaseAi_Chrome_Extension/manifest.json").decode("utf-8"))
+    assert manifest["manifest_version"] == 3
+    assert manifest["background"]["service_worker"] == "background.js"
+
+
 def test_chrome_bridge_zip_and_bidirectional_ws_job_dispatch(client: TestClient):
     """Test real Render <-> PC Chrome Bridge WebSocket job relay end-to-end."""
     z = client.get("/api/browser/connector.zip")
