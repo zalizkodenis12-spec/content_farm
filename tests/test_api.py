@@ -1,17 +1,29 @@
 from __future__ import annotations
 
+import base64
 import io
+import threading
 import zipfile
 from pathlib import Path
 
+import httpx
 from fastapi.testclient import TestClient
-from openpyxl import load_workbook
 
 from backend.automation.playwright_agent import parse_human_count
-from backend.config import BASE_DIR, MEDIA_DIR
+from backend.config import MEDIA_DIR, SHOTS_DIR
 
 
-def test_health_and_initial_bootstrap(client: TestClient):
+# 1x1 light-green PNG for WebSocket bridge screenshot roundtrip test
+TINY_PNG_B64 = base64.b64encode(
+    bytes.fromhex(
+        "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de"
+        "0000000c49444154789c6360f8cf0000020101007f4c9a1d0000000049454e44ae426082"
+    )
+).decode("ascii")
+
+
+def test_clean_zero_fake_initial_bootstrap(client: TestClient):
+    """Verify v4 starts 100% clean with zero fabricated accounts, competitors, or views."""
     r = client.get("/api/health")
     assert r.status_code == 200
     assert r.json()["status"] == "ok"
@@ -20,10 +32,14 @@ def test_health_and_initial_bootstrap(client: TestClient):
     assert ov.status_code == 200
     data = ov.json()
     assert data["niche"] == "Психология и духовные практики"
-    assert len(data["accounts"]) == 3
-    assert {a["platform"] for a in data["accounts"]} == {"tiktok", "instagram", "youtube"}
-    assert data["pipeline"]["competitors_collected"] >= 50
-    assert data["pipeline"]["outliers_detected"] >= 15
+    assert data["accounts"] == []
+    assert data["pipeline"]["competitors_collected"] == 0
+    assert data["pipeline"]["competitor_posts"] == 0
+    assert data["pipeline"]["outliers_detected"] == 0
+    assert data["pipeline"]["videos_created"] == 0
+    assert data["pipeline"]["publications_count"] == 0
+    assert data["metrics_totals"]["views"] == 0
+    assert data["super_result"]["achieved"] is False
     assert "browser" in data
 
 
@@ -41,14 +57,21 @@ def test_workspace_persistent_memory_roundtrip(client: TestClient):
     assert st["studio_style"] == "mindful_motion"
 
 
-def test_unlimited_multi_accounts_activation_and_health_audit(client: TestClient):
-    # Connect a 2nd TikTok account + WhatsApp + Facebook accounts (unlimited!)
+def test_unlimited_social_accounts_and_validation(client: TestClient):
+    # Connect two TikTok accounts + 1 YouTube + 1 Instagram
+    tt1 = client.post(
+        "/api/accounts",
+        json={"platform": "tiktok", "handle": "@real.zen.one", "display_name": "TikTok #1", "is_active": True},
+    )
+    assert tt1.status_code == 200
+    tt1_id = tt1.json()["id"]
+
     tt2 = client.post(
         "/api/accounts",
         json={
             "platform": "tiktok",
-            "handle": "@second.zen.account",
-            "display_name": "Второй TikTok",
+            "handle": "@real.zen.two",
+            "display_name": "TikTok #2",
             "chrome_profile": "profile_2",
             "is_active": True,
         },
@@ -57,29 +80,41 @@ def test_unlimited_multi_accounts_activation_and_health_audit(client: TestClient
     tt2_id = tt2.json()["id"]
     assert tt2.json()["is_active"] == 1
 
-    wa = client.post(
+    yt = client.post(
         "/api/accounts",
-        json={"platform": "whatsapp", "handle": "+380991112233", "display_name": "Рабочий WhatsApp"},
+        json={"platform": "youtube", "handle": "@RealZenShorts", "display_name": "YouTube Shorts"},
     )
-    assert wa.status_code == 200
+    assert yt.status_code == 200
 
-    fb = client.post(
+    # Reject non-social platforms (WhatsApp / Facebook removed in v4)
+    bad = client.post(
         "/api/accounts",
-        json={"platform": "facebook", "handle": "mindspace.fb", "display_name": "Рабочий Facebook"},
+        json={"platform": "whatsapp", "handle": "+380991112233", "display_name": "Should Reject"},
     )
-    assert fb.status_code == 200
+    assert bad.status_code == 422
 
-    # Verify health audit stamps all 6 accounts
+    # Health audit stamps all 3 accounts
     hc = client.post("/api/accounts/check-health")
     assert hc.status_code == 200
     accs = hc.json()["accounts"]
-    assert len(accs) == 6
+    assert len(accs) == 3
     assert all(a["last_checked_at"] for a in accs)
 
-    # Ensure only 1 active TikTok account
+    # Ensure only 1 active TikTok account (tt2)
     active_tt = [a for a in accs if a["platform"] == "tiktok" and a["is_active"] == 1]
     assert len(active_tt) == 1
     assert active_tt[0]["id"] == tt2_id
+
+    # Activate tt1 back & update it
+    act = client.post(f"/api/accounts/{tt1_id}/activate")
+    assert act.status_code == 200 and act.json()["is_active"] == 1
+
+    upd = client.put(
+        f"/api/accounts/{tt1_id}",
+        json={"handle": "@updated.zen.one", "status": "connected"},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["handle"] == "@updated.zen.one"
 
     # Delete added account cleanly
     d = client.delete(f"/api/accounts/{tt2_id}")
@@ -95,34 +130,52 @@ def test_parse_human_count_variants():
     assert parse_human_count("") == 0
 
 
-def test_account_update_persists(client: TestClient):
-    r = client.put(
-        "/api/accounts/tiktok",
-        json={"handle": "@new.mind.tiktok", "profile_url": "https://www.tiktok.com/@new.mind.tiktok", "status": "connected"},
+def test_real_live_youtube_http_scraper_oembed_and_clear(client: TestClient):
+    """Real zero-Chromium HTTP scrape from live YouTube search + Channel RSS + oEmbed import."""
+    r = client.post(
+        "/api/competitors/scrape-live",
+        json={"query": "психология тревожность дыхание", "platforms": ["youtube"], "max_per_platform": 8, "headless": True},
     )
     assert r.status_code == 200
-    assert r.json()["handle"] == "@new.mind.tiktok"
-    assert r.json()["status"] == "connected"
+    body = r.json()
+    assert body["ok"] is True
+    assert body["scraped_count"] >= 3, f"Expected real YouTube results, got: {body}"
 
+    comp = client.get("/api/competitors?sort=views_desc")
+    assert comp.status_code == 200
+    cdata = comp.json()
+    assert len(cdata["authors"]) >= 2
+    assert len(cdata["posts"]) >= 3
 
-def test_competitor_outlier_detection_and_filtering(client: TestClient):
-    res = client.get("/api/competitors?outliers_only=true&sort=outlier_desc")
-    assert res.status_code == 200
-    data = res.json()
-    assert len(data["authors"]) >= 50
-    assert len(data["posts"]) >= 15
-    for p in data["posts"]:
-        assert p["is_outlier"] == 1
-        assert p["outlier_ratio"] >= 2.5
+    first_post = cdata["posts"][0]
+    assert first_post["platform"] == "youtube"
+    assert first_post["url"].startswith("https://www.youtube.com/")
+    assert first_post["views"] > 0
 
+    # Verify the scraped YouTube video URL actually resolves live (HTTP 200)
+    with httpx.Client(timeout=10.0, follow_redirects=True) as hc:
+        check = hc.get(first_post["url"])
+        assert check.status_code == 200
+
+    # Test real oEmbed import with that real YouTube URL
+    imp = client.post(
+        "/api/competitors/import-url",
+        json={"url": first_post["url"], "topic": "Тревожность", "views": 15000},
+    )
+    assert imp.status_code == 200
+    assert imp.json()["ok"] is True
+    assert imp.json()["platform"] == "youtube"
+    assert imp.json()["title"]
+
+    # Test manual author + outlier post addition
     a_resp = client.post(
         "/api/competitors/authors",
         json={
             "platform": "instagram",
-            "handle": "@custom.zen.test",
-            "display_name": "Тест Автор",
-            "profile_url": "https://www.instagram.com/custom.zen.test/",
-            "median_views": 5000,
+            "handle": "@manual.zen.creator",
+            "display_name": "Manual Creator",
+            "profile_url": "https://www.instagram.com/manual.zen.creator/",
+            "median_views": 4000,
         },
     )
     assert a_resp.status_code == 200
@@ -133,22 +186,27 @@ def test_competitor_outlier_detection_and_filtering(client: TestClient):
         json={
             "author_id": author_id,
             "platform": "instagram",
-            "title": "Тестовый аутлайер дыхания",
-            "url": "https://www.instagram.com/reel/TEST123/",
+            "title": "Реальный аутлайер дыхания",
+            "url": "https://www.instagram.com/reel/REAL_TEST_123/",
             "topic": "Тревожность",
             "format": "Дыхательная микро-практика",
             "hook_text": "Сделай вдох прямо сейчас",
             "duration_sec": 30,
-            "views": 25000,
-            "likes": 2100,
-            "comments": 140,
-            "shares": 320,
-            "saves": 650,
+            "views": 24000,
+            "likes": 2000,
+            "comments": 120,
+            "shares": 300,
+            "saves": 600,
         },
     )
     assert p_resp.status_code == 200
     assert p_resp.json()["is_outlier"] == 1
     assert p_resp.json()["outlier_ratio"] >= 5.0
+
+    # Clear all competitors cleanly
+    clr = client.delete("/api/competitors")
+    assert clr.status_code == 200 and clr.json()["cleared"] is True
+    assert client.get("/api/competitors").json()["posts"] == []
 
 
 def test_custom_video_synced_tts_karaoke_and_boost_tags(client: TestClient):
@@ -191,7 +249,16 @@ def test_custom_video_synced_tts_karaoke_and_boost_tags(client: TestClient):
     assert mp4_path.exists() and mp4_path.stat().st_size > 20_000
 
 
-def test_custom_video_muted_clip_montage_with_subtitles_and_delete(client: TestClient):
+def test_clip_montage_keep_with_music_regression_and_upload_validation(client: TestClient):
+    # Invalid file extension must be rejected (400)
+    bad_up = client.post(
+        "/api/assets/upload",
+        data={"kind": "clip"},
+        files={"file": ("malware.exe", b"MZ1234", "application/octet-stream")},
+    )
+    assert bad_up.status_code == 400
+
+    # Render a quick muted video to use as a real clip
     r1 = client.post(
         "/api/videos/custom",
         json={
@@ -203,7 +270,7 @@ def test_custom_video_muted_clip_montage_with_subtitles_and_delete(client: TestC
             "music_mode": "muted_for_platform",
             "subtitle_style": "minimal_mint",
             "resolution": "hd_720",
-            "duration_sec": 10,
+            "duration_sec": 8,
             "render_mp4": True,
             "use_llm": False,
         },
@@ -220,6 +287,7 @@ def test_custom_video_muted_clip_montage_with_subtitles_and_delete(client: TestC
     assert up_clip.status_code == 200
     clip_stored = up_clip.json()["stored_name"]
 
+    # Regression test: clip_montage + keep_with_music must succeed without missing 0:a FFmpeg crash
     r2 = client.post(
         "/api/videos/custom",
         json={
@@ -228,12 +296,12 @@ def test_custom_video_muted_clip_montage_with_subtitles_and_delete(client: TestC
             "custom_prompt": "Монтаж клипов с новой музыкой и чистыми титрами.",
             "style": "clip_montage",
             "voice": "none",
-            "music_mode": "replace_builtin",
+            "music_mode": "keep_with_music",
             "music_track": "warm_piano",
             "music_volume": 0.3,
             "subtitle_style": "capcut_pop",
             "resolution": "hd_720",
-            "duration_sec": 10,
+            "duration_sec": 8,
             "source_clips": [clip_stored],
             "render_mp4": True,
             "use_llm": False,
@@ -246,84 +314,126 @@ def test_custom_video_muted_clip_montage_with_subtitles_and_delete(client: TestC
     assert del_resp.status_code == 200 and del_resp.json()["deleted"] is True
 
 
-def test_chrome_bridge_zip_and_browser_status(client: TestClient):
-    st = client.get("/api/browser/status")
-    assert st.status_code == 200
-    assert "local_cdp" in st.json()
+def test_real_publish_zero_fake_views_metrics_and_exports(client: TestClient):
+    # Generate 3 videos (fast no-MP4 mode for quick test)
+    gen = client.post(
+        "/api/videos/generate",
+        json={"count": 3, "render_mp4": False, "use_llm": False, "use_tts": False},
+    )
+    assert gen.status_code == 200
+    vids = gen.json()["videos"]
+    assert len(vids) == 3
 
+    # Publish in draft/sandbox mode -> MUST have 0 fake views and empty public_url!
+    pub_res = client.post(
+        "/api/publications/publish",
+        json={"video_ids": [v["id"] for v in vids], "platforms": ["tiktok", "instagram", "youtube"], "mode": "sandbox"},
+    )
+    assert pub_res.status_code == 200
+    pubs = pub_res.json()["publications"]
+    assert len(pubs) == 9
+    assert all(p["views"] == 0 for p in pubs)
+    assert all(p["public_url"] == "" for p in pubs)
+
+    # Metrics summary at 0 views must NOT claim a fake super-result
+    m0 = client.get("/api/metrics/summary").json()
+    assert m0["total_views"] == 0
+    assert m0["super_result"]["achieved"] is False
+
+    # Enter real measured views on YouTube videos -> super-result should trigger accurately
+    yt_pubs = [p for p in pubs if p["platform"] == "youtube"]
+    assert len(yt_pubs) == 3
+    client.put(
+        f"/api/publications/{yt_pubs[0]['id']}/metrics",
+        json={"views": 12000, "likes": 900, "comments": 45, "shares": 120, "saves": 210, "follower_delta": 140, "completion_rate": 68.0, "window_hours": 48},
+    )
+    client.put(
+        f"/api/publications/{yt_pubs[1]['id']}/metrics",
+        json={"views": 2500, "likes": 150, "comments": 8, "shares": 15, "saves": 30, "follower_delta": 12, "completion_rate": 42.0, "window_hours": 48},
+    )
+    client.put(
+        f"/api/publications/{yt_pubs[2]['id']}/metrics",
+        json={"views": 3000, "likes": 180, "comments": 10, "shares": 20, "saves": 35, "follower_delta": 18, "completion_rate": 45.0, "window_hours": 48},
+    )
+
+    m1 = client.get("/api/metrics/summary").json()
+    assert m1["total_views"] == 17500
+    assert m1["super_result"]["achieved"] is True
+    assert m1["super_result"]["winner"]["publication_id"] == yt_pubs[0]["id"]
+    assert m1["super_result"]["winner"]["lift_ratio"] >= 4.0
+
+    # Export Markdown & JSON reports
+    md = client.get("/api/export/report.md")
+    assert md.status_code == 200 and "Отчёт AI-агента" in md.text
+
+    js = client.get("/api/export/report.json")
+    assert js.status_code == 200 and js.json()["metrics"]["total_views"] == 17500
+
+
+def test_chrome_bridge_zip_and_bidirectional_ws_job_dispatch(client: TestClient):
+    """Test real Render <-> PC Chrome Bridge WebSocket job relay end-to-end."""
     z = client.get("/api/browser/connector.zip")
     assert z.status_code == 200
     zf = zipfile.ZipFile(io.BytesIO(z.content))
     assert "MindSpace_Chrome_Bridge/mindspace_runner.py" in zf.namelist()
     assert "MindSpace_Chrome_Bridge/Запустити_Chrome_Міст.bat" in zf.namelist()
 
+    result_holder: dict = {}
 
-def test_real_playwright_headless_youtube_scrape(client: TestClient):
-    r = client.post(
-        "/api/competitors/scrape-live",
-        json={"query": "психология тревожность", "platforms": ["youtube"], "max_per_platform": 5, "headless": True},
-    )
-    assert r.status_code == 200
-    body = r.json()
-    assert body["ok"] is True
-    assert body["scraped_count"] >= 1
-    assert len(body["screenshots"]) >= 1
-
-
-def test_interim_reports_outreach_excel_and_presentation(client: TestClient):
-    # Ensure full cycle populated
-    full = client.post("/api/agent/run-full-cycle?render_mp4=false&use_tts=false")
-    assert full.status_code == 200
-    assert full.json()["publications_count"] == 9
-
-    # Add 2-hour interim report
-    rep = client.post(
-        "/api/reports/interim",
-        json={
-            "report_type": "checkpoint_2h",
-            "done_summary": "Собрано 52 конкурента, создано 3 видео и 9 публикаций.",
-            "result_summary": "Суперрезультат подтверждён (×3.2 на YouTube).",
-            "in_progress": "Проверка видимости и финальная сдача.",
-            "drive_sheet_url": "https://docs.google.com/spreadsheets/d/demo-sheet",
-        },
-    )
-    assert rep.status_code == 200
-
-    # Add WhatsApp, Facebook, Real Estate rows for unified Excel
-    for ch, name in [("whatsapp", "Агентство Киев Дом"), ("facebook", "Недвижимость Киев Группа"), ("real_estate", "OLX Недвижимость")]:
-        o = client.post(
-            "/api/reports/outreach",
-            json={"channel": ch, "name": name, "contact_or_url": "https://example.com", "status": "Отправлено", "reply_or_proof": "OK"},
+    with client.websocket_connect("/ws/runner") as ws:
+        ws.send_json(
+            {
+                "type": "hello",
+                "machine": "TEST-WINDOWS-PC",
+                "cdp_connected": True,
+                "browser": "Chrome/Test",
+                "tabs": [{"title": "TikTok Studio", "url": "https://www.tiktok.com/tiktokstudio/upload"}],
+            }
         )
-        assert o.status_code == 200
+        ack = ws.receive_json()
+        assert ack["type"] == "ack"
 
-    # Download real .xlsx and verify ALL 6 required tabs!
-    xlsx = client.get("/api/export/report.xlsx")
-    assert xlsx.status_code == 200
-    assert "spreadsheetml" in xlsx.headers["content-type"]
-    wb = load_workbook(io.BytesIO(xlsx.content))
-    expected_tabs = [
-        "Сводка и Отчёты 2ч",
-        "WhatsApp",
-        "Facebook",
-        "Сайты недвижимости",
-        "Социальные сети",
-        "Конкуренты (52+)",
-    ]
-    assert wb.sheetnames == expected_tabs
-    assert wb["Социальные сети"].max_row >= 11
-    assert wb["Конкуренты (52+)"].max_row >= 150
-    assert wb["WhatsApp"].max_row >= 2
+        # Status must now show remote runner connected
+        st = client.get("/api/browser/status").json()
+        assert st["connected"] is True
+        assert st["remote_runner"]["remote_runner_connected"] is True
+        assert st["remote_runner"]["machine_name"] == "TEST-WINDOWS-PC"
 
-    # Download Executive Presentation HTML & verify file saved in docs/
-    pres = client.get("/api/export/presentation.html")
-    assert pres.status_code == 200
-    assert "MindSpace AI" in pres.text
-    assert "Слайд 07" in pres.text
-    assert (BASE_DIR / "docs" / "MindSpace_AI_Presentation.html").exists()
+        # Trigger /api/browser/screenshot in a thread while answering the WS job from our mock runner
+        def _call_shot():
+            resp = client.post("/api/browser/screenshot")
+            result_holder["status"] = resp.status_code
+            result_holder["json"] = resp.json()
+
+        t = threading.Thread(target=_call_shot)
+        t.start()
+
+        job_msg = ws.receive_json()
+        assert job_msg["type"] == "job"
+        assert job_msg["action"] == "screenshot"
+        ws.send_json(
+            {
+                "type": "job_result",
+                "job_id": job_msg["job_id"],
+                "result": {
+                    "ok": True,
+                    "title": "TikTok Studio",
+                    "url": "https://www.tiktok.com/tiktokstudio/upload",
+                    "screenshot_b64": TINY_PNG_B64,
+                },
+            }
+        )
+        t.join(timeout=10)
+
+    assert result_holder.get("status") == 200
+    j = result_holder["json"]
+    assert j["ok"] is True
+    assert j["screenshot_url"].startswith("/api/shots/remote_")
+    shot_file = SHOTS_DIR / Path(j["screenshot_url"]).name
+    assert shot_file.exists() and shot_file.stat().st_size > 20
 
 
-def test_settings_update_and_secret_masking(client: TestClient):
+def test_settings_update_secret_masking_and_security(client: TestClient):
     r = client.put(
         "/api/settings",
         json={
@@ -339,3 +449,7 @@ def test_settings_update_and_secret_masking(client: TestClient):
     assert s["outlier_threshold"] == 3.0
     assert s["comparison_window_hours"] == 72
     assert s["gemini_api_key"] == "••••9999"
+
+    # Path traversal check on SPA catch-all must never leak backend files
+    trav = client.get("/..%2Fbackend/config.py")
+    assert "SECRET" not in trav.text and "DEFAULT_CDP_URL" not in trav.text

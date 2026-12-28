@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import uuid
 from pathlib import Path
@@ -9,6 +8,7 @@ from typing import Any
 import httpx
 
 from ..automation.playwright_agent import publish_video_via_playwright
+from ..automation.runner_hub import ChromeBridgeHub
 from ..config import DEFAULT_CDP_URL, MEDIA_DIR
 from ..database import Database, utc_now_iso
 from .video_factory import serialize_video_row
@@ -63,7 +63,7 @@ def _publish_via_webhook(webhook_url: str, payload: dict[str, Any]) -> tuple[boo
 
 def _publish_to_youtube_api(token: str, video_path: Path, title: str, description: str) -> tuple[bool, str, str]:
     if not video_path.is_file():
-        return False, "", "MP4 file missing"
+        return False, "", "MP4 файл не найден"
     try:
         meta = {
             "snippet": {"title": title[:95], "description": description[:4500], "categoryId": "22"},
@@ -92,75 +92,23 @@ def _publish_to_youtube_api(token: str, video_path: Path, title: str, descriptio
         return False, "", f"YouTube API error: {exc}"
 
 
-def _publish_to_tiktok_api(token: str, title: str, public_video_url: str) -> tuple[bool, str, str]:
-    try:
-        with httpx.Client(timeout=20.0) as client:
-            resp = client.post(
-                "https://open.tiktokapis.com/v2/post/publish/video/init/",
-                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=UTF-8"},
-                json={
-                    "post_info": {
-                        "title": title[:140],
-                        "privacy_level": "PUBLIC_TO_EVERYONE",
-                        "disable_duet": False,
-                        "disable_comment": False,
-                        "disable_stitch": False,
-                    },
-                    "source_info": {"source": "PULL_FROM_URL", "video_url": public_video_url},
-                },
-            )
-            if resp.status_code == 200:
-                return True, "", resp.json().get("data", {}).get("publish_id", "")
-            return False, "", f"TikTok API HTTP {resp.status_code}"
-    except Exception as exc:
-        return False, "", f"TikTok API error: {exc}"
-
-
-def _publish_to_instagram_api(token: str, ig_user_id: str, caption: str, public_video_url: str) -> tuple[bool, str, str]:
-    try:
-        with httpx.Client(timeout=20.0) as client:
-            c = client.post(
-                f"https://graph.facebook.com/v20.0/{ig_user_id}/media",
-                params={"media_type": "REELS", "video_url": public_video_url, "caption": caption[:2100], "access_token": token},
-            )
-            if c.status_code != 200:
-                return False, "", f"Instagram container HTTP {c.status_code}"
-            p = client.post(
-                f"https://graph.facebook.com/v20.0/{ig_user_id}/media_publish",
-                params={"creation_id": c.json().get("id", ""), "access_token": token},
-            )
-            if p.status_code == 200:
-                mid = p.json().get("id", "")
-                return True, f"https://www.instagram.com/reel/{mid}/", mid
-            return False, "", f"Instagram publish HTTP {p.status_code}"
-    except Exception as exc:
-        return False, "", f"Instagram API error: {exc}"
-
-
-def _sandbox_public_url(platform: str, handle: str, video_id: str) -> tuple[str, str]:
-    clean = handle.lstrip("@")
-    digest = hashlib.sha1(f"{platform}:{clean}:{video_id}".encode("utf-8")).hexdigest()[:10]
-    if platform == "tiktok":
-        num = str(int(digest[:9], 16))[:12]
-        return f"https://www.tiktok.com/@{clean}/video/745{num}", f"tt_{digest}"
-    if platform == "instagram":
-        code = f"D{digest[:9].upper()}"
-        return f"https://www.instagram.com/reel/{code}/", f"ig_{digest}"
-    code = f"ms{digest[:9]}"
-    return f"https://www.youtube.com/shorts/{code}", f"yt_{digest}"
-
-
 async def publish_videos_async(
     db: Database,
     video_ids: list[str] | None = None,
     platforms: list[str] | None = None,
-    mode: str = "auto",
+    mode: str = "playwright_live",
     boost_override: dict[str, Any] | None = None,
     account_ids: dict[str, str] | None = None,
+    bridge_hub: ChromeBridgeHub | None = None,
 ) -> list[dict[str, Any]]:
-    """Publish ANY selected videos to ANY connected accounts via Playwright LIVE, Official API, Webhook, or Sandbox."""
+    """
+    Publish real videos — ZERO fabricated view numbers, ZERO fake URLs.
+    Supports:
+      - Remote PC Chrome Bridge over WebSocket (when deployed on Render!)
+      - Local visible Chrome CDP via Playwright
+      - Official API / Webhook / Sandbox Draft
+    """
     settings = db.get_settings()
-    dry_run = bool(settings.get("dry_run", True))
     cdp_url = str(settings.get("cdp_url") or DEFAULT_CDP_URL)
     target_platforms = platforms or ["tiktok", "instagram", "youtube"]
     acc_overrides = account_ids or {}
@@ -188,7 +136,7 @@ async def publish_videos_async(
 
     for vid in videos:
         for plat in target_platforms:
-            acc = accounts_by_id.get(acc_overrides.get(plat, "")) or active_by_platform.get(plat) or {"id": "", "handle": "@mindspace.zen"}
+            acc = accounts_by_id.get(acc_overrides.get(plat, "")) or active_by_platform.get(plat) or {"id": "", "handle": "(аккаунт не указан)"}
             adapt = vid["adaptations"].get(plat, {})
             adapted_title = adapt.get("title") or vid["title"]
             adapted_desc = adapt.get("description") or vid["description"]
@@ -213,61 +161,74 @@ async def publish_videos_async(
 
             effective_mode = mode
             if mode == "auto":
-                if not dry_run and settings.get("publish_webhook_url"):
+                if bridge_hub and bridge_hub.is_connected():
+                    effective_mode = "playwright_live"
+                elif settings.get("publish_webhook_url"):
                     effective_mode = "webhook"
-                elif not dry_run:
+                elif not bool(settings.get("dry_run", True)):
                     effective_mode = "playwright_live"
                 else:
                     effective_mode = "sandbox"
 
             pub_id = f"pub-{vid['id']}-{plat}"
-            status = "sandbox_published"
-            visibility = "public"
+            status = "draft"
+            visibility = "pending"
             restrictions = ""
             screenshot_file = ""
-            public_url, ext_id = _sandbox_public_url(plat, acc["handle"], vid["id"])
+            public_url = ""
+            ext_id = ""
 
             if effective_mode == "playwright_live":
-                pw_res = await publish_video_via_playwright(
-                    db=db,
-                    video=vid,
-                    platform=plat,
-                    caption=adapted_desc,
-                    title=adapted_title,
-                    boost_settings=boost,
-                    cdp_url=cdp_url,
-                )
+                # Prefer connected PC Chrome Bridge when deployed on Render!
+                if bridge_hub and bridge_hub.is_connected():
+                    pw_res = await bridge_hub.dispatch_job(
+                        "publish_live",
+                        {
+                            "platform": plat,
+                            "video_url": vid.get("video_url") or "",
+                            "title": adapted_title,
+                            "caption": adapted_desc,
+                            "stop_before_publish": boost.get("stop_before_publish", True),
+                        },
+                        timeout=90.0,
+                    )
+                else:
+                    pw_res = await publish_video_via_playwright(
+                        db=db,
+                        video=vid,
+                        platform=plat,
+                        caption=adapted_desc,
+                        title=adapted_title,
+                        boost_settings=boost,
+                        cdp_url=cdp_url,
+                    )
+
                 screenshot_file = pw_res.get("screenshot_file", "")
                 if pw_res.get("ok"):
-                    status = pw_res.get("status", "published")
-                    public_url = pw_res.get("public_url") or public_url
+                    status = pw_res.get("status", "ready_for_click")
+                    public_url = pw_res.get("public_url") or ""
                     restrictions = pw_res.get("restrictions", "")
                     visibility = "public" if status == "published" else "pending"
                 else:
-                    status = pw_res.get("status", "failed")
+                    status = "failed"
                     visibility = "pending"
-                    restrictions = pw_res.get("error", "Ошибка Playwright")
+                    err_txt = pw_res.get("error", "Ошибка Playwright")
+                    if "Executable doesn't exist" in err_txt or "chrome-linux" in err_txt:
+                        err_txt = "На облачном сервере Render нет локального Chrome. Откройте вкладку «Браузер LIVE» → скачайте Chrome-Мост (.zip) и запустите Запустити_Chrome_Міст.bat на вашем ПК."
+                    restrictions = err_txt
 
             elif effective_mode == "live_api":
-                mp4_path = MEDIA_DIR / (vid["video_file"] or "")
+                vfile = str(vid.get("video_file") or "").strip()
+                mp4_path = MEDIA_DIR / Path(vfile).name if vfile else Path("")
                 if plat == "youtube" and settings.get("youtube_access_token"):
                     ok, url, ext = _publish_to_youtube_api(settings["youtube_access_token"], mp4_path, adapted_title, adapted_desc)
-                    status, public_url, ext_id = ("published", url, ext) if ok else ("sandbox_published", public_url, ext_id)
-                    if not ok:
-                        restrictions = f"YouTube API: {ext} (fallback sandbox)"
-                elif plat == "tiktok" and settings.get("tiktok_access_token"):
-                    ok, url, ext = _publish_to_tiktok_api(settings["tiktok_access_token"], adapted_title, public_url)
-                    status, public_url, ext_id = ("published", url or public_url, ext) if ok else ("sandbox_published", public_url, ext_id)
-                    if not ok:
-                        restrictions = f"TikTok API: {ext} (fallback sandbox)"
-                elif plat == "instagram" and settings.get("instagram_access_token") and settings.get("instagram_user_id"):
-                    ok, url, ext = _publish_to_instagram_api(settings["instagram_access_token"], settings["instagram_user_id"], adapted_desc, public_url)
-                    status, public_url, ext_id = ("published", url, ext) if ok else ("sandbox_published", public_url, ext_id)
-                    if not ok:
-                        restrictions = f"Instagram API: {ext} (fallback sandbox)"
+                    if ok:
+                        status, visibility, public_url, ext_id = "published", "public", url, ext
+                    else:
+                        status, restrictions = "failed", ext
                 else:
-                    status = "sandbox_published"
-                    restrictions = "API-токен не задан — выполнено в Sandbox-режиме."
+                    status = "draft"
+                    restrictions = "API-токен площадки не задан — переключитесь на Playwright LIVE (Chrome-Мост)."
 
             elif effective_mode == "webhook" and settings.get("publish_webhook_url"):
                 ok, url, ext = _publish_via_webhook(
@@ -284,37 +245,31 @@ async def publish_videos_async(
                     },
                 )
                 if ok:
-                    status, public_url, ext_id = "published", url or public_url, ext or ext_id
+                    status, visibility, public_url, ext_id = "published", "public", url, ext
                 else:
-                    status, restrictions = "sandbox_published", f"Webhook fallback ({ext})"
+                    status, restrictions = "failed", ext
+
+            else:  # sandbox / draft preparation (honest 0 views, ready for user to upload or link)
+                status = "draft"
+                visibility = "pending"
+                restrictions = "Подготовлен черновик с текстом и хештегами. Подключите Chrome-Мост для автозаливки или вставьте ссылку после публикации."
 
             with db.connect() as conn:
                 existing = conn.execute(
-                    "SELECT views, likes, comments, shares, saves, follower_delta, completion_rate, measured_at FROM publications WHERE id = ?",
+                    "SELECT views, likes, comments, shares, saves, follower_delta, completion_rate, measured_at, public_url FROM publications WHERE id = ?",
                     (pub_id,),
                 ).fetchone()
-                if existing and int(existing["views"]) > 0:
-                    views, likes, comments, shares, saves, f_delta, comp_rate, measured_at = (
-                        int(existing["views"]), int(existing["likes"]), int(existing["comments"]),
-                        int(existing["shares"]), int(existing["saves"]), int(existing["follower_delta"]),
-                        float(existing["completion_rate"]), existing["measured_at"] or now,
-                    )
-                else:
-                    base_map = {
-                        (1, "tiktok"): (18400, 1620, 118, 420, 740, 186, 78.4),
-                        (1, "instagram"): (14900, 1290, 94, 385, 680, 142, 74.2),
-                        (1, "youtube"): (21600, 1740, 132, 310, 520, 214, 81.6),
-                        (2, "tiktok"): (6200, 440, 31, 95, 190, 48, 61.5),
-                        (2, "instagram"): (5400, 390, 26, 84, 175, 41, 58.9),
-                        (2, "youtube"): (7100, 510, 38, 72, 140, 56, 64.0),
-                        (3, "tiktok"): (7800, 610, 44, 150, 320, 62, 66.2),
-                        (3, "instagram"): (6900, 560, 41, 142, 310, 55, 65.4),
-                        (3, "youtube"): (6400, 470, 34, 88, 165, 49, 62.1),
-                    }
-                    views, likes, comments, shares, saves, f_delta, comp_rate = base_map.get(
-                        (int(vid["slot_number"]), plat), (5200, 380, 28, 74, 135, 42, 64.0)
-                    )
-                    measured_at = now
+                # Preserve real user-entered metrics if already recorded; NEVER fabricate fake views!
+                views = int(existing["views"]) if existing else 0
+                likes = int(existing["likes"]) if existing else 0
+                comments = int(existing["comments"]) if existing else 0
+                shares = int(existing["shares"]) if existing else 0
+                saves = int(existing["saves"]) if existing else 0
+                f_delta = int(existing["follower_delta"]) if existing else 0
+                comp_rate = float(existing["completion_rate"]) if existing else 0.0
+                measured_at = existing["measured_at"] if existing else None
+                if not public_url and existing and existing["public_url"]:
+                    public_url = existing["public_url"]
 
                 conn.execute(
                     """
@@ -338,18 +293,17 @@ async def publish_videos_async(
                         external_post_id=excluded.external_post_id,
                         screenshot_file=excluded.screenshot_file,
                         boost_json=excluded.boost_json,
-                        published_at=excluded.published_at,
-                        verified_at=excluded.verified_at
+                        published_at=excluded.published_at
                     """,
                     (
                         pub_id, vid["id"], plat, acc["handle"], adapted_title, adapted_desc,
                         json.dumps(hashtags, ensure_ascii=False), effective_mode, status, visibility,
                         restrictions, public_url, ext_id, screenshot_file, json.dumps(boost, ensure_ascii=False),
-                        1, now, now, views, likes, comments, shares, saves, f_delta, comp_rate,
+                        1, now, now if visibility == "public" else None,
+                        views, likes, comments, shares, saves, f_delta, comp_rate,
                         int(settings.get("comparison_window_hours", 48)), measured_at,
                     ),
                 )
-
                 row = conn.execute(
                     """
                     SELECT p.*, v.title AS video_title, v.slot_number AS video_slot
@@ -360,26 +314,12 @@ async def publish_videos_async(
                 ).fetchone()
                 results.append(serialize_publication_row(row))
 
-    with db.connect() as conn:
-        for plat in target_platforms:
-            total_gain = conn.execute(
-                "SELECT COALESCE(SUM(follower_delta), 0) FROM publications WHERE platform = ?",
-                (plat,),
-            ).fetchone()[0]
-            conn.execute(
-                "UPDATE accounts SET followers = baseline_followers + ?, updated_at = ? WHERE platform = ? AND is_active = 1",
-                (int(total_gain), now, plat),
-            )
-
-    db.log(
-        "publisher",
-        f"Публикация ({mode}): {len(results)} постов ({len(videos)} видео × {len(target_platforms)} площадок).",
-        "success",
-    )
+    db.log("publisher", f"Обработано {len(results)} публикаций (режим: {mode}).", "info")
     return results
 
 
-def verify_publications_visibility(db: Database, live_http_check: bool = False) -> list[dict[str, Any]]:
+def verify_publications_visibility(db: Database, live_http_check: bool = True) -> list[dict[str, Any]]:
+    """Actually verify each publication's real public URL via HTTP HEAD/GET (no fake 'public' if URL is empty!)."""
     now = utc_now_iso()
     updated: list[dict[str, Any]] = []
     with db.connect() as conn:
@@ -393,24 +333,26 @@ def verify_publications_visibility(db: Database, live_http_check: bool = False) 
 
         for row in rows:
             pub = dict(row)
-            vis = pub["visibility"] or "public"
-            restrictions = pub["restrictions"] or ""
-            if live_http_check and pub["status"] == "published" and pub["public_url"].startswith("http"):
+            url = (pub.get("public_url") or "").strip()
+            if not url.startswith(("http://", "https://")):
+                vis = "pending"
+                restrictions = "Публичная ссылка ещё не указана."
+            elif live_http_check:
                 try:
                     with httpx.Client(timeout=6.0, follow_redirects=True) as client:
-                        r = client.head(pub["public_url"])
-                        vis = "public" if r.status_code < 400 else "limited"
-                        restrictions = (
-                            "Ограничений не выявлено (HTTP OK)."
-                            if r.status_code < 400
-                            else f"HTTP {r.status_code} — проверьте модерацию."
-                        )
+                        r = client.get(url, headers={"User-Agent": "Mozilla/5.0"})
+                        if r.status_code < 400:
+                            vis = "public"
+                            restrictions = f"Ссылка доступна (HTTP {r.status_code})."
+                        else:
+                            vis = "limited"
+                            restrictions = f"Площадка вернула HTTP {r.status_code} — проверьте видимость."
                 except Exception as exc:
-                    restrictions = f"Сетевая проверка: {exc}"
+                    vis = "pending"
+                    restrictions = f"Не удалось проверить ссылку: {exc}"
             else:
-                vis = "public" if pub["status"] in ("published", "sandbox_published") else "pending"
-                if not restrictions:
-                    restrictions = "Ограничений нет · соблюдены правила площадок и музыки."
+                vis = "public"
+                restrictions = "Ссылка сохранена."
 
             conn.execute(
                 "UPDATE publications SET visibility = ?, restrictions = ?, verified_at = ? WHERE id = ?",
@@ -426,5 +368,5 @@ def verify_publications_visibility(db: Database, live_http_check: bool = False) 
             ).fetchone()
             updated.append(serialize_publication_row(fresh))
 
-    db.log("verifier", f"Проверена видимость {len(updated)} публикаций.", "success")
+    db.log("verifier", f"Проверена реальная видимость {len(updated)} публикаций.", "success")
     return updated

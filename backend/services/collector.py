@@ -8,7 +8,6 @@ from typing import Any
 import httpx
 
 from ..database import Database, utc_now_iso
-from .seed_data import generate_seed_dataset
 
 
 def recompute_author_outliers(db: Database, threshold: float | None = None) -> int:
@@ -133,98 +132,3 @@ def fetch_youtube_rss_channel(channel_id: str) -> tuple[dict[str, Any], list[dic
         return author, posts
     except Exception:
         return None
-
-
-def collect_competitors(
-    db: Database,
-    target_authors: int = 52,
-    youtube_channel_ids: list[str] | None = None,
-    reset_existing: bool = False,
-) -> dict[str, Any]:
-    """Collect ~50+ psychology & spirituality creators via permitted sources + optional YouTube RSS."""
-    authors, posts = generate_seed_dataset(limit=target_authors)
-    rss_imported = 0
-
-    for ch_id in youtube_channel_ids or []:
-        if not ch_id.strip():
-            continue
-        res = fetch_youtube_rss_channel(ch_id)
-        if res:
-            rss_author, rss_posts = res
-            authors.append(rss_author)
-            posts.extend(rss_posts)
-            rss_imported += 1
-
-    with db.connect() as conn:
-        if reset_existing:
-            conn.execute("DELETE FROM competitor_posts")
-            conn.execute("DELETE FROM competitor_authors")
-
-        for a in authors:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO competitor_authors (
-                    id, platform, handle, display_name, profile_url, niche_subtopic,
-                    followers, avg_views, median_views, source, collected_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    a["id"],
-                    a["platform"],
-                    a["handle"],
-                    a["display_name"],
-                    a["profile_url"],
-                    a["niche_subtopic"],
-                    a["followers"],
-                    a["avg_views"],
-                    a["median_views"],
-                    a["source"],
-                    a["collected_at"],
-                ),
-            )
-
-        for p in posts:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO competitor_posts (
-                    id, author_id, platform, title, url, topic, format, hook_text,
-                    delivery_style, duration_sec, views, likes, comments, shares, saves,
-                    engagement_rate, author_median_views, outlier_ratio, is_outlier, published_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    p["id"],
-                    p["author_id"],
-                    p["platform"],
-                    p["title"],
-                    p["url"],
-                    p["topic"],
-                    p["format"],
-                    p["hook_text"],
-                    p["delivery_style"],
-                    p["duration_sec"],
-                    p["views"],
-                    p["likes"],
-                    p["comments"],
-                    p["shares"],
-                    p["saves"],
-                    p["engagement_rate"],
-                    p["author_median_views"],
-                    p["outlier_ratio"],
-                    p["is_outlier"],
-                    p["published_at"],
-                ),
-            )
-
-    outliers = recompute_author_outliers(db)
-    db.log(
-        "collector",
-        f"Собраны открытые данные: {len(authors)} авторов, {len(posts)} публикаций, выявлено {outliers} аутлайеров (YouTube RSS: {rss_imported}).",
-        "success",
-    )
-    return {
-        "authors_collected": len(authors),
-        "posts_collected": len(posts),
-        "outliers_detected": outliers,
-        "youtube_rss_imported": rss_imported,
-    }

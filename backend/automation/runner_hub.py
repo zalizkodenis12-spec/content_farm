@@ -1,16 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import time
+import uuid
 import zipfile
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from fastapi import WebSocket
 
-from ..config import BASE_DIR
+from ..config import BASE_DIR, SHOTS_DIR
 
 
 @dataclass
@@ -22,10 +23,15 @@ class RemoteRunnerState:
     cdp_connected: bool = False
     browser_info: str = ""
     open_tabs: list[dict[str, Any]] = field(default_factory=list)
+    pending_jobs: dict[str, asyncio.Future] = field(default_factory=dict)
 
 
 class ChromeBridgeHub:
-    """Allows a cloud-hosted Render dashboard to control the user's real local Windows Chrome over WebSocket."""
+    """
+    Real bidirectional WebSocket bridge:
+    Allows the cloud Render site to dispatch Playwright commands (navigate, screenshot,
+    scrape_live, publish_live, google_flow) directly to the user's real visible Chrome on Windows PC!
+    """
 
     def __init__(self) -> None:
         self._runner: RemoteRunnerState | None = None
@@ -33,12 +39,19 @@ class ChromeBridgeHub:
 
     async def register(self, ws: WebSocket, machine_name: str = "Local PC") -> RemoteRunnerState:
         async with self._lock:
+            if self._runner:
+                for fut in self._runner.pending_jobs.values():
+                    if not fut.done():
+                        fut.set_exception(RuntimeError("Chrome-мост переподключился."))
             self._runner = RemoteRunnerState(websocket=ws, machine_name=machine_name)
             return self._runner
 
     async def unregister(self, ws: WebSocket) -> None:
         async with self._lock:
             if self._runner and self._runner.websocket is ws:
+                for fut in self._runner.pending_jobs.values():
+                    if not fut.done():
+                        fut.set_exception(RuntimeError("Chrome-мост отключился."))
                 self._runner = None
 
     def update_heartbeat(self, cdp_connected: bool, browser_info: str, tabs: list[dict[str, Any]]) -> None:
@@ -48,8 +61,45 @@ class ChromeBridgeHub:
             self._runner.browser_info = browser_info
             self._runner.open_tabs = tabs[:12]
 
+    def resolve_job(self, job_id: str, result: dict[str, Any]) -> None:
+        if self._runner and job_id in self._runner.pending_jobs:
+            fut = self._runner.pending_jobs.pop(job_id)
+            if not fut.done():
+                # Save base64 screenshot if runner attached one
+                shot_b64 = result.pop("screenshot_b64", None)
+                if shot_b64:
+                    try:
+                        SHOTS_DIR.mkdir(parents=True, exist_ok=True)
+                        fname = f"remote_{uuid.uuid4().hex[:8]}.png"
+                        (SHOTS_DIR / fname).write_bytes(base64.b64decode(shot_b64))
+                        result["screenshot_file"] = fname
+                        result["screenshot_url"] = f"/api/shots/{fname}"
+                    except Exception:
+                        pass
+                fut.set_result(result)
+
+    def is_connected(self) -> bool:
+        return bool(self._runner and (time.time() - self._runner.last_heartbeat) <= 60)
+
+    async def dispatch_job(self, action: str, params: dict[str, Any], timeout: float = 75.0) -> dict[str, Any]:
+        if not self.is_connected() or not self._runner:
+            return {"ok": False, "error": "Локальный Chrome-мост не подключён."}
+        job_id = f"job-{uuid.uuid4().hex[:10]}"
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+        self._runner.pending_jobs[job_id] = fut
+        try:
+            await self._runner.websocket.send_json({"type": "job", "job_id": job_id, "action": action, "params": params})
+            return await asyncio.wait_for(fut, timeout=timeout)
+        except asyncio.TimeoutError:
+            self._runner.pending_jobs.pop(job_id, None)
+            return {"ok": False, "error": f"Таймаут выполнения «{action}» на ПК ({int(timeout)}с)."}
+        except Exception as exc:
+            self._runner.pending_jobs.pop(job_id, None)
+            return {"ok": False, "error": f"Ошибка связи с Chrome-мостом: {exc}"}
+
     def status(self) -> dict[str, Any]:
-        if not self._runner or (time.time() - self._runner.last_heartbeat) > 60:
+        if not self.is_connected() or not self._runner:
             return {"remote_runner_connected": False, "machine_name": "", "cdp_connected": False, "tabs": []}
         return {
             "remote_runner_connected": True,
@@ -70,6 +120,7 @@ def build_connector_zip(server_base_url: str) -> bytes:
         "title MindSpace AI - Chrome Bridge\r\n"
         "cd /d \"%~dp0\"\r\n"
         f"set MINDSPACE_SERVER_WS={ws_url}\r\n"
+        f"set MINDSPACE_SERVER_HTTP={server_base_url.rstrip('/')}\r\n"
         "echo ======================================================\r\n"
         "echo   MindSpace AI - Live Chrome Bridge (Port 9222)\r\n"
         "echo ======================================================\r\n"
@@ -84,6 +135,7 @@ def build_connector_zip(server_base_url: str) -> bytes:
             "MindSpace_Chrome_Bridge/README.txt",
             f"1. Установите зависимости: pip install httpx websockets playwright\n"
             f"2. Запустите Запустити_Chrome_Міст.bat\n"
-            f"3. Откроется ваш рабочий Chrome (порт 9222) и подключится к {server_base_url}\n",
+            f"3. Откроется ваш рабочий Chrome (порт 9222) и подключится к {server_base_url}\n"
+            f"4. Все команды с сайта (скрейпинг TikTok/IG/YT, публикация видео, Google Flow) будут выполняться прямо в этом окне!\n",
         )
     return buf.getvalue()

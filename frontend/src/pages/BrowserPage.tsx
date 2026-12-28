@@ -107,8 +107,10 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
         setLiveShot(`${res.screenshot_url}?t=${Date.now()}`);
         onNotify('Снимок экрана обновлён', res.title || res.url, 'success');
       } else {
-        onNotify('Снимок недоступен', res.error || 'Сначала откройте Chrome (9222)', 'warning');
+        onNotify('Снимок недоступен', res.error || 'Сначала подключите Chrome (9222) или Chrome-Мост', 'warning');
       }
+    } catch (e) {
+      onNotify('Ошибка снимка', e instanceof Error ? e.message : '', 'warning');
     } finally {
       setBusyAction(null);
     }
@@ -123,8 +125,10 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
         await loadStatus();
         onNotify('Google Flow открыт в Chrome', res.message, 'success');
       } else {
-        onNotify('Ошибка Google Flow', res.error || '', 'warning');
+        onNotify('Ошибка Google Flow', res.error || 'Сначала подключите Chrome (9222) или Chrome-Мост', 'warning');
       }
+    } catch (e) {
+      onNotify('Ошибка Google Flow', e instanceof Error ? e.message : '', 'warning');
     } finally {
       setBusyAction(null);
     }

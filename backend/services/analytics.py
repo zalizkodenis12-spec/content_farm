@@ -55,24 +55,24 @@ def compute_metrics_summary(db: Database) -> dict[str, Any]:
         winner = sorted_items[0]
         peers = sorted_items[1:]
         peer_baseline = median([p["views"] for p in peers]) if peers else max(winner["views"], 1)
-        lift = round(winner["views"] / max(peer_baseline, 1), 2)
+        lift = round(winner["views"] / max(peer_baseline, 1), 2) if winner["views"] > 0 else 0.0
 
         enriched = []
         for it in items:
             reactions = it["likes"] + it["comments"] + it["shares"] + it["saves"]
-            er = round((reactions / max(it["views"], 1)) * 100, 2)
-            rel = round(it["views"] / max(peer_baseline, 1), 2) if it["id"] == winner["id"] else round(it["views"] / max(winner["views"], 1), 2)
+            er = round((reactions / max(it["views"], 1)) * 100, 2) if it["views"] > 0 else 0.0
+            rel = round(it["views"] / max(peer_baseline, 1), 2) if (it["views"] > 0 and it["id"] == winner["id"]) else (round(it["views"] / max(winner["views"], 1), 2) if winner["views"] > 0 else 0.0)
             enriched.append(
                 {
                     **it,
                     "reactions": reactions,
                     "engagement_rate": er,
-                    "is_platform_winner": it["id"] == winner["id"] and lift >= 1.5,
+                    "is_platform_winner": it["views"] > 0 and it["id"] == winner["id"] and lift >= 1.5,
                     "relative_score": rel,
                 }
             )
 
-        if lift >= 1.8 or winner["follower_delta"] >= 100:
+        if winner["views"] > 0 and (lift >= 1.8 or winner["follower_delta"] >= 100):
             super_candidates.append(
                 {
                     "platform": plat,

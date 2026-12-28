@@ -1144,9 +1144,9 @@ def create_custom_video(
 
 def _build_default_blueprints(analysis: dict[str, Any], duration_sec: int = 20) -> list[dict[str, Any]]:
     outliers = analysis.get("top_outliers", [])
-    ref1 = outliers[0] if len(outliers) > 0 else {"id": "ref-1", "author_handle": "@PsyCalmShorts", "outlier_ratio": 7.4}
-    ref2 = outliers[1] if len(outliers) > 1 else {"id": "ref-2", "author_handle": "@zen.dyhanie", "outlier_ratio": 7.1}
-    ref3 = outliers[2] if len(outliers) > 2 else {"id": "ref-3", "author_handle": "@granicy.psy", "outlier_ratio": 5.9}
+    ref1 = outliers[0] if len(outliers) > 0 else {"id": "", "author_handle": "Оригинальный сценарий", "outlier_ratio": 1.0}
+    ref2 = outliers[1] if len(outliers) > 1 else {"id": "", "author_handle": "Оригинальный сценарий", "outlier_ratio": 1.0}
+    ref3 = outliers[2] if len(outliers) > 2 else {"id": "", "author_handle": "Оригинальный сценарий", "outlier_ratio": 1.0}
     step = round(duration_sec / 5.0, 2)
 
     return [
@@ -1174,7 +1174,12 @@ def _build_default_blueprints(analysis: dict[str, Any], duration_sec: int = 20) 
             "description": "Быстрая дыхательная техника против тревоги за 20 секунд. Сохраняй в закладки.",
             "hashtags": ["#психология", "#тревожность", "#дыхание", "#осознанность"],
             "inspired_by": [
-                {"post_id": ref1.get("id", ""), "handle": ref1.get("author_handle", "@PsyCalmShorts"), "ratio": ref1.get("outlier_ratio", 7.4), "reason": "Телесный интерактив в первые 2 сек дал ×7.4 к медиане"}
+                {
+                    "post_id": ref1.get("id", ""),
+                    "handle": ref1.get("author_handle", "Оригинальный сценарий"),
+                    "ratio": ref1.get("outlier_ratio", 1.0),
+                    "reason": "На основе анализа конкурентов" if ref1.get("id") else "Оригинальный сценарий для теста",
+                }
             ],
         },
         {
@@ -1201,7 +1206,12 @@ def _build_default_blueprints(analysis: dict[str, Any], duration_sec: int = 20) 
             "description": "Вечерний ритуал 4-2-6, чтобы быстро расслабиться и заснуть без накручивания.",
             "hashtags": ["#сон", "#медитация", "#духовныепрактики", "#спокойствие"],
             "inspired_by": [
-                {"post_id": ref2.get("id", ""), "handle": ref2.get("author_handle", "@zen.dyhanie"), "ratio": ref2.get("outlier_ratio", 7.1), "reason": "Формат таймера сна дал ×7.1 рост просмотров"}
+                {
+                    "post_id": ref2.get("id", ""),
+                    "handle": ref2.get("author_handle", "Оригинальный сценарий"),
+                    "ratio": ref2.get("outlier_ratio", 1.0),
+                    "reason": "На основе анализа конкурентов" if ref2.get("id") else "Оригинальный сценарий для теста",
+                }
             ],
         },
         {
@@ -1228,7 +1238,12 @@ def _build_default_blueprints(analysis: dict[str, Any], duration_sec: int = 20) 
             "description": "Готовые мягкие формулировки для личных границ без чувства вины и оправданий.",
             "hashtags": ["#личныеграницы", "#психология", "#самооценка", "#отношения"],
             "inspired_by": [
-                {"post_id": ref3.get("id", ""), "handle": ref3.get("author_handle", "@granicy.psy"), "ratio": ref3.get("outlier_ratio", 5.9), "reason": "Готовые фразы на экране дают максимум сохранений"}
+                {
+                    "post_id": ref3.get("id", ""),
+                    "handle": ref3.get("author_handle", "Оригинальный сценарий"),
+                    "ratio": ref3.get("outlier_ratio", 1.0),
+                    "reason": "На основе анализа конкурентов" if ref3.get("id") else "Оригинальный сценарий для теста",
+                }
             ],
         },
     ]

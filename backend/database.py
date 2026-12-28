@@ -19,8 +19,8 @@ class Database:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
-        self._migrate_columns()
-        self._ensure_defaults()
+        self._migrate_and_clean_fake_data()
+        self._ensure_settings()
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -62,35 +62,13 @@ class Database:
                     chrome_profile TEXT NOT NULL DEFAULT 'default',
                     status TEXT NOT NULL,
                     health_status TEXT NOT NULL DEFAULT 'active',
-                    restriction_note TEXT NOT NULL DEFAULT 'Ограничений показов и рекомендаций не выявлено',
+                    restriction_note TEXT NOT NULL DEFAULT '',
                     last_checked_at TEXT,
                     is_active INTEGER NOT NULL DEFAULT 1,
                     followers INTEGER NOT NULL DEFAULT 0,
                     baseline_followers INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS interim_reports (
-                    id TEXT PRIMARY KEY,
-                    report_type TEXT NOT NULL,
-                    done_summary TEXT NOT NULL,
-                    result_summary TEXT NOT NULL DEFAULT '',
-                    in_progress TEXT NOT NULL DEFAULT '',
-                    drive_sheet_url TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS outreach_entries (
-                    id TEXT PRIMARY KEY,
-                    channel TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    contact_or_url TEXT NOT NULL DEFAULT '',
-                    status TEXT NOT NULL DEFAULT 'В работе',
-                    sent_at TEXT,
-                    reply_or_proof TEXT NOT NULL DEFAULT '',
-                    reason_if_not_sent TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS competitor_authors (
@@ -103,7 +81,7 @@ class Database:
                     followers INTEGER NOT NULL DEFAULT 0,
                     avg_views INTEGER NOT NULL DEFAULT 0,
                     median_views INTEGER NOT NULL DEFAULT 0,
-                    source TEXT NOT NULL DEFAULT 'open_public',
+                    source TEXT NOT NULL DEFAULT 'live_scrape',
                     collected_at TEXT NOT NULL
                 );
 
@@ -246,179 +224,43 @@ class Database:
                 """
             )
 
-    def _migrate_columns(self) -> None:
-        """Safely migrate legacy tables (including removing UNIQUE(platform) on accounts so ANY account can be connected!)."""
+    def _migrate_and_clean_fake_data(self) -> None:
+        """Purge any legacy fake seed rows so the database contains ONLY 100% real data."""
         with self.connect() as conn:
-            # Check if legacy accounts table has UNIQUE constraint on platform
-            table_sql_row = conn.execute(
-                "SELECT sql FROM sqlite_master WHERE type='table' AND name='accounts'"
-            ).fetchone()
-            if table_sql_row and "platform TEXT NOT NULL UNIQUE" in (table_sql_row["sql"] or ""):
-                conn.executescript(
-                    """
-                    ALTER TABLE accounts RENAME TO accounts_legacy;
-                    CREATE TABLE accounts (
-                        id TEXT PRIMARY KEY,
-                        platform TEXT NOT NULL,
-                        handle TEXT NOT NULL,
-                        display_name TEXT NOT NULL,
-                        profile_url TEXT NOT NULL,
-                        niche TEXT NOT NULL,
-                        bio TEXT NOT NULL,
-                        chrome_profile TEXT NOT NULL DEFAULT 'default',
-                        status TEXT NOT NULL,
-                        health_status TEXT NOT NULL DEFAULT 'active',
-                        restriction_note TEXT NOT NULL DEFAULT 'Ограничений показов и рекомендаций не выявлено',
-                        last_checked_at TEXT,
-                        is_active INTEGER NOT NULL DEFAULT 1,
-                        followers INTEGER NOT NULL DEFAULT 0,
-                        baseline_followers INTEGER NOT NULL DEFAULT 0,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL
-                    );
-                    INSERT INTO accounts (
-                        id, platform, handle, display_name, profile_url, niche, bio,
-                        status, followers, baseline_followers, created_at, updated_at
-                    )
-                    SELECT id, platform, handle, display_name, profile_url, niche, bio,
-                           status, followers, baseline_followers, created_at, updated_at
-                    FROM accounts_legacy;
-                    DROP TABLE accounts_legacy;
-                    """
-                )
+            # Remove legacy fake seed competitors (`source = 'open_public_index'`)
+            conn.execute("DELETE FROM competitor_authors WHERE source = 'open_public_index'")
+            # Remove legacy hardcoded placeholder accounts if untouched
+            conn.execute(
+                "DELETE FROM accounts WHERE id IN ('acc-tiktok', 'acc-instagram', 'acc-youtube') AND handle IN ('@mindspace.zen', '@MindSpaceZenShorts')"
+            )
+            # Remove legacy fake sandbox publications (v1-v3 synthetic views/URLs)
+            conn.execute(
+                """
+                DELETE FROM publications
+                WHERE account_handle IN ('@mindspace.zen', '@MindSpaceZenShorts')
+                   OR public_url LIKE '%mindspace.zen%'
+                   OR public_url LIKE '%/shorts/ms%'
+                   OR external_post_id LIKE 'sbx-%'
+                """
+            )
+            # Remove legacy fake seed/placeholder log lines
+            conn.execute(
+                """
+                DELETE FROM agent_logs
+                WHERE message LIKE '%@mindspace.zen%'
+                   OR message LIKE '%@MindSpaceZenShorts%'
+                   OR message LIKE '%52 автор%'
+                   OR message LIKE '%презентация и Excel%'
+                """
+            )
 
-            migrations = {
-                "accounts": [
-                    ("chrome_profile", "TEXT NOT NULL DEFAULT 'default'"),
-                    ("health_status", "TEXT NOT NULL DEFAULT 'active'"),
-                    ("restriction_note", "TEXT NOT NULL DEFAULT 'Ограничений показов и рекомендаций не выявлено'"),
-                    ("last_checked_at", "TEXT"),
-                    ("is_active", "INTEGER NOT NULL DEFAULT 1"),
-                ],
-                "videos": [
-                    ("style", "TEXT NOT NULL DEFAULT 'cartoon_story'"),
-                    ("voice", "TEXT NOT NULL DEFAULT 'ru-RU-DmitryNeural'"),
-                    ("music_mode", "TEXT NOT NULL DEFAULT 'replace_builtin'"),
-                    ("music_track", "TEXT NOT NULL DEFAULT 'calm_432hz'"),
-                    ("custom_music_file", "TEXT NOT NULL DEFAULT ''"),
-                    ("music_volume", "REAL NOT NULL DEFAULT 0.22"),
-                    ("subtitle_style", "TEXT NOT NULL DEFAULT 'capcut_pop'"),
-                    ("resolution", "TEXT NOT NULL DEFAULT 'hd_720'"),
-                    ("custom_prompt", "TEXT NOT NULL DEFAULT ''"),
-                    ("source_clips_json", "TEXT NOT NULL DEFAULT '[]'"),
-                    ("boost_json", "TEXT NOT NULL DEFAULT '{}'"),
-                ],
-                "publications": [
-                    ("screenshot_file", "TEXT NOT NULL DEFAULT ''"),
-                    ("boost_json", "TEXT NOT NULL DEFAULT '{}'"),
-                ],
-                "agent_logs": [
-                    ("screenshot_file", "TEXT NOT NULL DEFAULT ''"),
-                ],
-            }
-            for table, cols in migrations.items():
-                existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
-                for col, decl in cols:
-                    if col not in existing:
-                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
-
-    def _ensure_defaults(self) -> None:
+    def _ensure_settings(self) -> None:
         now = utc_now_iso()
         with self.connect() as conn:
             for k, v in DEFAULT_SETTINGS.items():
                 conn.execute(
                     "INSERT OR IGNORE INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
                     (k, json.dumps(v, ensure_ascii=False), now),
-                )
-
-            existing_accounts = conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
-            if existing_accounts == 0:
-                default_accounts = [
-                    (
-                        "acc-tiktok",
-                        "tiktok",
-                        "@mindspace.zen",
-                        "MindSpace · Психология и Осознанность",
-                        "https://www.tiktok.com/@mindspace.zen",
-                        "Психология и духовные практики",
-                        "Спокойный ум за 30 секунд · психология тревоги, дыхание и осознанность",
-                        "default",
-                        "ready",
-                        "active",
-                        "Аккаунт активен · ограничений рекомендаций нет",
-                        now,
-                        1,
-                        142,
-                        0,
-                        now,
-                        now,
-                    ),
-                    (
-                        "acc-instagram",
-                        "instagram",
-                        "@mindspace.zen",
-                        "MindSpace | Психология & Практики",
-                        "https://www.instagram.com/mindspace.zen/",
-                        "Психология и духовные практики",
-                        "Короткие практики против тревоги и выгорания · мягкая психология",
-                        "default",
-                        "ready",
-                        "active",
-                        "Аккаунт активен · статус аккаунта без ограничений",
-                        now,
-                        1,
-                        118,
-                        0,
-                        now,
-                        now,
-                    ),
-                    (
-                        "acc-youtube",
-                        "youtube",
-                        "@MindSpaceZenShorts",
-                        "MindSpace — Психология и Осознанность",
-                        "https://www.youtube.com/@MindSpaceZenShorts",
-                        "Психология и духовные практики",
-                        "Shorts о психологии, внутреннем балансе, дыхании и осознанности",
-                        "default",
-                        "ready",
-                        "active",
-                        "Канал активен · предупреждений и ограничений нет",
-                        now,
-                        1,
-                        96,
-                        0,
-                        now,
-                        now,
-                    ),
-                ]
-                conn.executemany(
-                    """
-                    INSERT INTO accounts (
-                        id, platform, handle, display_name, profile_url, niche, bio,
-                        chrome_profile, status, health_status, restriction_note, last_checked_at,
-                        is_active, followers, baseline_followers, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    default_accounts,
-                )
-
-            existing_reports = conn.execute("SELECT COUNT(*) FROM interim_reports").fetchone()[0]
-            if existing_reports == 0:
-                conn.execute(
-                    """
-                    INSERT INTO interim_reports (id, report_type, done_summary, result_summary, in_progress, drive_sheet_url, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        "rep-start",
-                        "started",
-                        "Приступил к работе: настроены аккаунты TikTok, Instagram и YouTube, запущена база 52+ конкурентов и Playwright LIVE агент.",
-                        "Готова рабочая среда MindSpace AI v3 с сохранением памяти, HD-студией с озвучкой и экспортом Excel для Google Диска.",
-                        "Генерация 3 роликов, публикация 9 постов, сбор замеров и сдача отчёта.",
-                        "",
-                        now,
-                    ),
                 )
 
     def get_settings(self) -> dict[str, Any]:
@@ -447,7 +289,6 @@ class Database:
                     )
         return self.get_settings()
 
-    # Persistent Workspace Memory (survives reload, tab switches, and server restarts!)
     def get_workspace_state(self) -> dict[str, Any]:
         with self.connect() as conn:
             rows = conn.execute("SELECT key, value_json FROM workspace_state").fetchall()

@@ -8,7 +8,7 @@ from ..database import Database
 
 
 def analyze_competitors(db: Database) -> dict[str, Any]:
-    """Identify outlier posts and synthesize testable topics, hooks, formats, durations, and delivery styles."""
+    """Analyze ONLY real scraped/imported competitor posts — zero fabricated examples."""
     settings = db.get_settings()
     threshold = float(settings.get("outlier_threshold", 2.5))
 
@@ -44,9 +44,10 @@ def analyze_competitors(db: Database) -> dict[str, Any]:
             "avg_duration_outliers": round(mean([p["duration_sec"] for p in p_out]), 1) if p_out else 0.0,
         }
 
-    # Topic performance
+    # Build real insights ONLY from actual scraped posts
+    pool = outliers if outliers else posts
     topic_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for p in outliers:
+    for p in pool:
         topic_groups[p["topic"]].append(p)
 
     top_topics = []
@@ -61,84 +62,61 @@ def analyze_competitors(db: Database) -> dict[str, Any]:
                 "avg_outlier_ratio": avg_ratio,
                 "avg_er": avg_er,
                 "avg_duration_sec": avg_dur,
-                "why_it_works": f"Средний рост ×{avg_ratio} к медиане автора при вовлечённости {avg_er}% и длительности ~{avg_dur} сек.",
+                "why_it_works": f"Средний множитель ×{avg_ratio} ({len(items)} реальных видео, средняя длина {avg_dur}с).",
             }
         )
     top_topics.sort(key=lambda x: (x["avg_outlier_ratio"], x["outlier_count"]), reverse=True)
 
-    # Format performance
     fmt_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for p in outliers:
+    for p in pool:
         fmt_groups[p["format"]].append(p)
 
     top_formats = []
     for fmt, items in fmt_groups.items():
         avg_ratio = round(mean([i["outlier_ratio"] for i in items]), 2)
         avg_dur = round(mean([i["duration_sec"] for i in items]), 1)
-        avg_saves = round(mean([i["saves"] / max(i["views"], 1) * 100 for i in items]), 2)
         top_formats.append(
             {
                 "format": fmt,
                 "outlier_count": len(items),
                 "avg_outlier_ratio": avg_ratio,
                 "avg_duration_sec": avg_dur,
-                "save_rate_pct": avg_saves,
+                "save_rate_pct": round(mean([i["saves"] / max(i["views"], 1) * 100 for i in items]), 2),
             }
         )
     top_formats.sort(key=lambda x: (x["avg_outlier_ratio"], x["outlier_count"]), reverse=True)
 
-    # Duration sweet spot
-    outlier_durations = [int(p["duration_sec"]) for p in outliers]
-    baseline_durations = [int(p["duration_sec"]) for p in baseline]
-    sweet_min = min(outlier_durations) if outlier_durations else 28
-    sweet_max = max(outlier_durations) if outlier_durations else 38
-    avg_out_dur = round(mean(outlier_durations), 1) if outlier_durations else 33.0
-    avg_base_dur = round(mean(baseline_durations), 1) if baseline_durations else 48.0
+    avg_out_dur = round(mean([int(p["duration_sec"]) for p in outliers]), 1) if outliers else (
+        round(mean([int(p["duration_sec"]) for p in posts]), 1) if posts else 0.0
+    )
+    avg_base_dur = round(mean([int(p["duration_sec"]) for p in baseline]), 1) if baseline else 0.0
 
-    # First-3-seconds hook patterns
-    top_hooks = [
-        {
-            "pattern": "Мгновенный телесный триггер (0–2 сек)",
-            "example": outliers[0]["hook_text"] if outliers else "Сделай двойной вдох прямо сейчас...",
-            "avg_lift": f"×{top_formats[0]['avg_outlier_ratio']}" if top_formats else "×6.2",
-            "recommendation": "Вовлекайте зрителя в действие в первые 2 секунды («разожми челюсть», «сделай вдох вместе со мной») — это удерживает до 75% до конца ролика.",
-        },
-        {
-            "pattern": "Узнаваемая скрытая боль + научная опора",
-            "example": outliers[2]["hook_text"] if len(outliers) > 2 else "Почему ты устаёшь даже после выходных?",
-            "avg_lift": "×5.4",
-            "recommendation": "Называйте конкретное состояние («просыпаешься в 3 ночи», «ком в груди») и сразу давайте объяснение нервной системы.",
-        },
-        {
-            "pattern": "Готовая фраза / чек-лист для сохранения",
-            "example": outliers[4]["hook_text"] if len(outliers) > 4 else "Одна мягкая фраза, которая останавливает манипуляцию",
-            "avg_lift": "×4.9",
-            "recommendation": "Дайте 1–3 короткие формулировки крупным текстом в центре кадра — это резко повышает сохранения и репосты в личку.",
-        },
-    ]
+    # Real top hooks strictly taken from actual scraped videos
+    top_hooks = []
+    for p in pool[:3]:
+        top_hooks.append(
+            {
+                "pattern": f"{p['author_handle']} ({p['platform'].upper()})",
+                "example": p["hook_text"],
+                "avg_lift": f"×{p['outlier_ratio']}",
+                "recommendation": f"Реальное видео ({p['views']:,} просмотров при медиане автора {p['author_median_views']:,}, {p['duration_sec']}с).",
+            }
+        )
 
-    delivery_insights = [
-        {
-            "dimension": "Первые 3 секунды",
-            "finding": "Аутлайеры избегают долгих приветствий («Всем привет, сегодня поговорим...»). Сразу звучит конкретный симптом или микро-действие.",
-            "action": "Запускайте крупный заголовок-хук на 0.0 сек и визуальный ритм (дыхательный круг / смена тезиса каждые 3–4 сек).",
-        },
-        {
-            "dimension": "Длительность ролика",
-            "finding": f"Средняя длительность аутлайеров — {avg_out_dur} сек против {avg_base_dur} сек у обычных публикаций (диапазон лидеров: {max(24, sweet_min)}–{min(40, sweet_max)} сек).",
-            "action": "Целевой хронометраж для всех 3 оригинальных видео: 28–36 секунд для высокого процента досмотра и повторов.",
-        },
-        {
-            "dimension": "Подача и субтитры",
-            "finding": "Спокойный, тёплый тембр без давления + контрастные читаемые субтитры в безопасной зоне (верхние 65% кадра).",
-            "action": "Используйте светлый минималистичный визуал, крупную кириллическую типографику и мягкий оригинальный эмбиент 432 Гц.",
-        },
-        {
-            "dimension": "Мягкий CTA (сохранения + подписка)",
-            "finding": "Призывы «сохрани на момент тревоги» и «перешли близкому» дают в 2.8× больше взаимодействий, чем сухое «подпишись».",
-            "action": "Завершайте каждый ролик практическим якорем: «Сохрани, чтобы вернуться к практике вечером».",
-        },
-    ]
+    delivery_insights = []
+    if posts:
+        delivery_insights = [
+            {
+                "dimension": "Объём реальных данных",
+                "finding": f"Собрано {len(authors)} реальных авторов и {len(posts)} видео, выявлено {len(outliers)} аутлайеров (≥ ×{threshold}).",
+                "action": "Кликните на любую карточку аутлайера ниже, чтобы открыть реальное видео или создать свой ролик по его структуре.",
+            },
+            {
+                "dimension": "Хронометраж лидеров",
+                "finding": f"Средняя длительность аутлайеров: {avg_out_dur} сек (обычные ролики: {avg_base_dur} сек).",
+                "action": f"Ориентируйтесь на длину ~{int(round(avg_out_dur)) or 30} сек при генерации видео в Студии.",
+            },
+        ]
 
     return {
         "threshold": threshold,

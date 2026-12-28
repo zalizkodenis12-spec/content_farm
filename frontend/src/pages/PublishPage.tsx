@@ -112,10 +112,12 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   const handleVerify = async () => {
     setVerifying(true);
     try {
-      const res = await api.verifyPublications(false);
+      const res = await api.verifyPublications(true);
       setPubs(res.publications);
       onReloadOverview();
-      onNotify('Видимость проверена', `Проверено ${res.verified_count} публикаций.`, 'success');
+      onNotify('Видимость проверена', `Проверено ${res.verified_count} публикаций с реальными ссылками.`, 'success');
+    } catch (e) {
+      onNotify('Ошибка проверки', e instanceof Error ? e.message : '', 'warning');
     } finally {
       setVerifying(false);
     }
@@ -197,9 +199,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
               onChange={(e) => setMode(e.target.value as 'auto' | 'playwright_live' | 'sandbox' | 'webhook')}
               className="gk-select"
             >
-              <option value="playwright_live">Playwright LIVE (в вашем Chrome)</option>
-              <option value="auto">Авто (по настройкам)</option>
-              <option value="sandbox">Безопасный Sandbox-тест</option>
+              <option value="auto">Авто (Chrome LIVE если подключён, иначе черновик)</option>
+              <option value="playwright_live">Залить LIVE через Chrome (порт 9222 / Мост)</option>
+              <option value="sandbox">Подготовить черновики (без заливки)</option>
               <option value="webhook">Make / n8n Webhook</option>
             </select>
           </label>

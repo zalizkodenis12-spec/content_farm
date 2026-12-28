@@ -1,12 +1,9 @@
 import type {
   AccountItem,
-  AllPlatform,
   BrowserStatusResponse,
   CompetitorsResponse,
-  InterimReportItem,
   MetricsSummaryResponse,
   MusicMode,
-  OutreachEntryItem,
   OverviewResponse,
   Platform,
   PublicationItem,
@@ -45,7 +42,11 @@ export const api = {
   getOverview: () => request<OverviewResponse>('/api/overview'),
 
   runFullCycle: (renderMp4 = true, useTts = true) =>
-    request<{ videos_count: number; publications_count: number; verified_count: number }>(
+    request<{
+      collected?: { scraped_count?: number };
+      videos_count: number;
+      publications_count: number;
+    }>(
       `/api/agent/run-full-cycle?render_mp4=${renderMp4}&use_tts=${useTts}`,
       { method: 'POST' },
     ),
@@ -81,7 +82,7 @@ export const api = {
   listAccounts: () => request<AccountItem[]>('/api/accounts'),
 
   createAccount: (payload: {
-    platform: AllPlatform;
+    platform: Platform;
     handle: string;
     display_name: string;
     profile_url?: string;
@@ -113,41 +114,7 @@ export const api = {
       method: 'POST',
     }),
 
-  // Interim 2-hour reports & Outreach tracker (WhatsApp / Facebook / Real Estate)
-  getInterimReports: () => request<InterimReportItem[]>('/api/reports/interim'),
-
-  createInterimReport: (payload: {
-    report_type: 'started' | 'checkpoint_2h' | 'finished';
-    done_summary: string;
-    result_summary: string;
-    in_progress: string;
-    drive_sheet_url: string;
-  }) =>
-    request<InterimReportItem>('/api/reports/interim', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-
-  getOutreach: (channel = 'all') =>
-    request<OutreachEntryItem[]>(`/api/reports/outreach?channel=${channel}`),
-
-  createOutreach: (payload: {
-    channel: 'whatsapp' | 'facebook' | 'real_estate';
-    name: string;
-    contact_or_url: string;
-    status: string;
-    reply_or_proof: string;
-    reason_if_not_sent: string;
-  }) =>
-    request<OutreachEntryItem>('/api/reports/outreach', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-
-  deleteOutreach: (entryId: string) =>
-    request<{ deleted: boolean }>(`/api/reports/outreach/${entryId}`, { method: 'DELETE' }),
-
-  // Competitors & Live Playwright Scraper
+  // Competitors & Real Live Scraper
   getCompetitors: (params: {
     platform?: string;
     topic?: string;
@@ -165,16 +132,6 @@ export const api = {
     return request<CompetitorsResponse>(`/api/competitors${qs ? `?${qs}` : ''}`);
   },
 
-  collectCompetitors: (payload: {
-    target_authors?: number;
-    youtube_channel_ids?: string[];
-    reset_existing?: boolean;
-  }) =>
-    request<{ summary: { authors_collected: number; posts_collected: number; outliers_detected: number } }>(
-      '/api/competitors/collect',
-      { method: 'POST', body: JSON.stringify(payload) },
-    ),
-
   scrapeLive: (payload: {
     query: string;
     platforms: Platform[];
@@ -185,6 +142,14 @@ export const api = {
       '/api/competitors/scrape-live',
       { method: 'POST', body: JSON.stringify(payload) },
     ),
+
+  importCompetitorUrl: (payload: { url: string; topic?: string; views?: number }) =>
+    request<{ ok: boolean; title?: string; author?: string; platform?: string; error?: string }>(
+      '/api/competitors/import-url',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  clearCompetitors: () => request<{ cleared: boolean }>('/api/competitors', { method: 'DELETE' }),
 
   // Studio & Custom Video Production
   getStudioOptions: () => request<StudioOptionsResponse>('/api/studio/options'),

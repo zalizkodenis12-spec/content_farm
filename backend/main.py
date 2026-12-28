@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .automation.cdp_manager import check_cdp_status, launch_live_chrome
@@ -16,6 +16,7 @@ from .automation.playwright_agent import (
     capture_active_tab_screenshot,
     launch_google_flow_prompt,
     open_url_and_capture,
+    parse_human_count,
     scrape_competitors_live,
 )
 from .automation.runner_hub import ChromeBridgeHub, build_connector_zip
@@ -26,16 +27,14 @@ from .models import (
     AccountUpdate,
     BrowserLaunchRequest,
     BrowserNavigateRequest,
-    CollectRequest,
     CompetitorAuthorCreate,
     CompetitorPostCreate,
     CreateCustomVideoRequest,
     FlowPromptRequest,
     GenerateVideosRequest,
-    InterimReportCreate,
+    ImportUrlRequest,
     LiveScrapeRequest,
     MetricsUpdateRequest,
-    OutreachEntryCreate,
     PublicationUpdateRequest,
     PublishRequest,
     SettingsUpdateRequest,
@@ -44,8 +43,8 @@ from .models import (
 )
 from .services.analytics import compute_metrics_summary, export_markdown_report
 from .services.analyzer import analyze_competitors
-from .services.collector import collect_competitors, recompute_author_outliers
-from .services.deliverables import build_excel_report_bytes, build_presentation_html
+from .services.collector import recompute_author_outliers
+from .services.live_scraper import import_real_url_via_oembed, scrape_youtube_live_http
 from .services.publisher import (
     publish_videos_async,
     serialize_publication_row,
@@ -69,15 +68,12 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        with db.connect() as conn:
-            cnt = conn.execute("SELECT COUNT(*) FROM competitor_authors").fetchone()[0]
-        if cnt == 0:
-            collect_competitors(db, target_authors=52)
+        # ZERO fake seed auto-bootstrap — database holds ONLY 100% real scraped/created data!
         yield
 
     app = FastAPI(
-        title="MindSpace AI v3 — Live Playwright Agent, Studio & Deliverables Hub",
-        version="3.0.0",
+        title="MindSpace AI — Social Agent (TikTok, Instagram, YouTube)",
+        version="4.0.0",
         lifespan=lifespan,
     )
 
@@ -92,7 +88,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
     # ---- HEALTH & OVERVIEW ----
     @app.get("/api/health")
     def health() -> dict[str, Any]:
-        return {"status": "ok", "service": "mindspace-ai-agent-v3", "time": utc_now_iso()}
+        return {"status": "ok", "service": "mindspace-ai-agent-v4", "time": utc_now_iso()}
 
     @app.get("/api/overview")
     async def get_overview() -> dict[str, Any]:
@@ -112,7 +108,6 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             videos_count = conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0]
             pubs_count = conn.execute("SELECT COUNT(*) FROM publications").fetchone()[0]
             verified_count = conn.execute("SELECT COUNT(*) FROM publications WHERE visibility = 'public'").fetchone()[0]
-            reports_count = conn.execute("SELECT COUNT(*) FROM interim_reports").fetchone()[0]
 
         safe_settings = {
             "niche": settings["niche"],
@@ -122,7 +117,6 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             "cdp_url": settings.get("cdp_url", DEFAULT_CDP_URL),
             "stop_before_publish": bool(settings.get("stop_before_publish", True)),
             "tiktok_boost_tag": settings.get("tiktok_boost_tag", "#CreatorSearchInsights"),
-            "drive_sheet_url": settings.get("drive_sheet_url", ""),
             "has_openai_key": bool(settings.get("openai_api_key")),
             "has_gemini_key": bool(settings.get("gemini_api_key")),
             "has_webhook": bool(settings.get("publish_webhook_url")),
@@ -145,7 +139,6 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 "videos_created": videos_count,
                 "publications_count": pubs_count,
                 "publications_verified": verified_count,
-                "reports_count": reports_count,
                 "super_result_achieved": metrics["super_result"]["achieved"],
             },
             "metrics_totals": {
@@ -169,7 +162,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
     def put_workspace_state(payload: WorkspaceStateUpdate) -> dict[str, Any]:
         return {"state": db.save_workspace_state(payload.state)}
 
-    # ---- UNLIMITED MULTI-ACCOUNT MANAGER & HEALTH AUDIT ----
+    # ---- ACCOUNTS (TikTok, Instagram, YouTube — unlimited real accounts) ----
     @app.get("/api/accounts")
     def list_accounts() -> list[dict[str, Any]]:
         with db.connect() as conn:
@@ -192,12 +185,8 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 profile_url = f"https://www.tiktok.com/@{h}"
             elif payload.platform == "instagram":
                 profile_url = f"https://www.instagram.com/{h}/"
-            elif payload.platform == "youtube":
-                profile_url = f"https://www.youtube.com/@{h}"
-            elif payload.platform == "facebook":
-                profile_url = f"https://www.facebook.com/{h}"
             else:
-                profile_url = f"https://wa.me/{h}"
+                profile_url = f"https://www.youtube.com/@{h}"
 
         with db.connect() as conn:
             if payload.is_active:
@@ -213,17 +202,16 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 (
                     acc_id, payload.platform, clean_handle, payload.display_name.strip(), profile_url,
                     payload.niche, payload.bio, payload.chrome_profile, payload.status,
-                    "active", "Аккаунт подключён · ограничений не выявлено", now,
-                    1 if payload.is_active else 0, payload.followers, payload.followers, now, now,
+                    "active", "", now, 1 if payload.is_active else 0,
+                    payload.followers, payload.followers, now, now,
                 ),
             )
             row = conn.execute("SELECT * FROM accounts WHERE id = ?", (acc_id,)).fetchone()
-        db.log("accounts", f"Подключён новый аккаунт {payload.platform.upper()}: {clean_handle}", "success")
+        db.log("accounts", f"Подключён аккаунт {payload.platform.upper()}: {clean_handle}", "success")
         return dict(row)
 
     @app.put("/api/accounts/{target}")
     def update_account(target: str, payload: AccountUpdate) -> dict[str, Any]:
-        """Update an account by account ID OR by platform name (for backwards compatibility)."""
         patch = {k: v for k, v in payload.model_dump().items() if v is not None}
         if not patch:
             raise HTTPException(status_code=400, detail="No fields to update")
@@ -233,21 +221,16 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
 
         with db.connect() as conn:
             row = conn.execute("SELECT * FROM accounts WHERE id = ?", (target,)).fetchone()
-            if not row and target in ("tiktok", "instagram", "youtube", "whatsapp", "facebook"):
-                row = conn.execute(
-                    "SELECT * FROM accounts WHERE platform = ? ORDER BY is_active DESC LIMIT 1",
-                    (target,),
-                ).fetchone()
+            if not row and target in ("tiktok", "instagram", "youtube"):
+                row = conn.execute("SELECT * FROM accounts WHERE platform = ? ORDER BY is_active DESC LIMIT 1", (target,)).fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="Account not found")
-
             acc_id = row["id"]
             if patch.get("is_active") == 1:
                 conn.execute("UPDATE accounts SET is_active = 0 WHERE platform = ? AND id != ?", (row["platform"], acc_id))
             cols = ", ".join(f"{k} = ?" for k in patch)
             conn.execute(f"UPDATE accounts SET {cols} WHERE id = ?", (*patch.values(), acc_id))
             fresh = conn.execute("SELECT * FROM accounts WHERE id = ?", (acc_id,)).fetchone()
-        db.log("accounts", f"Обновлён аккаунт {fresh['platform'].upper()}: {fresh['handle']}", "info")
         return dict(fresh)
 
     @app.post("/api/accounts/{acc_id}/activate")
@@ -259,7 +242,6 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             conn.execute("UPDATE accounts SET is_active = 0 WHERE platform = ?", (row["platform"],))
             conn.execute("UPDATE accounts SET is_active = 1, updated_at = ? WHERE id = ?", (utc_now_iso(), acc_id))
             fresh = conn.execute("SELECT * FROM accounts WHERE id = ?", (acc_id,)).fetchone()
-        db.log("accounts", f"Активный аккаунт {fresh['platform'].upper()} переключён на {fresh['handle']}", "success")
         return dict(fresh)
 
     @app.delete("/api/accounts/{acc_id}")
@@ -269,87 +251,38 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             if not row:
                 raise HTTPException(status_code=404, detail="Account not found")
             conn.execute("DELETE FROM accounts WHERE id = ?", (acc_id,))
-        db.log("accounts", f"Удалён аккаунт {row['platform'].upper()}: {row['handle']}", "info")
         return {"deleted": True, "id": acc_id}
 
     @app.post("/api/accounts/check-health")
     def check_accounts_health() -> dict[str, Any]:
-        """Run account health & restriction audit across all connected accounts."""
         now = utc_now_iso()
         with db.connect() as conn:
             rows = conn.execute("SELECT * FROM accounts ORDER BY platform ASC").fetchall()
             updated = []
             for r in rows:
                 d = dict(r)
-                status = d.get("health_status") or "active"
-                note = d.get("restriction_note") or "Аккаунт доступен · ограничений показов и рекомендаций не выявлено"
-                if d.get("status") in ("suspended", "limited"):
-                    status = "warning"
-                    note = "Обнаружено ограничение — автоматизация приостановлена до устранения причины."
+                url = (d.get("profile_url") or "").strip()
+                status = "active"
+                note = "Профиль проверен"
+                if url.startswith(("http://", "https://")):
+                    try:
+                        import httpx
+                        resp = httpx.get(url, timeout=5.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"})
+                        if resp.status_code < 400:
+                            note = f"Профиль доступен (HTTP {resp.status_code})"
+                        else:
+                            status = "warning"
+                            note = f"Площадка вернула HTTP {resp.status_code}"
+                    except Exception:
+                        note = "Сетевая проверка не завершена — проверьте вручную в Chrome"
                 conn.execute(
                     "UPDATE accounts SET health_status = ?, restriction_note = ?, last_checked_at = ?, updated_at = ? WHERE id = ?",
                     (status, note, now, now, d["id"]),
                 )
                 updated.append(dict(conn.execute("SELECT * FROM accounts WHERE id = ?", (d["id"],)).fetchone()))
-        db.log("accounts", f"Проверено состояние {len(updated)} аккаунтов (видимость и ограничения рекомендаций).", "success")
         return {"checked_at": now, "accounts": updated}
 
-    # ---- INTERIM 2-HOUR REPORTS & OUTREACH TRACKER ----
-    @app.get("/api/reports/interim")
-    def list_interim_reports() -> list[dict[str, Any]]:
-        with db.connect() as conn:
-            return [dict(r) for r in conn.execute("SELECT * FROM interim_reports ORDER BY created_at DESC").fetchall()]
-
-    @app.post("/api/reports/interim")
-    def create_interim_report(payload: InterimReportCreate) -> dict[str, Any]:
-        now = utc_now_iso()
-        rid = f"rep-{uuid.uuid4().hex[:8]}"
-        with db.connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO interim_reports (id, report_type, done_summary, result_summary, in_progress, drive_sheet_url, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (rid, payload.report_type, payload.done_summary, payload.result_summary, payload.in_progress, payload.drive_sheet_url, now),
-            )
-            row = conn.execute("SELECT * FROM interim_reports WHERE id = ?", (rid,)).fetchone()
-        if payload.drive_sheet_url:
-            db.update_settings({"drive_sheet_url": payload.drive_sheet_url})
-        db.log("reports", f"Зафиксирован отчёт ({payload.report_type}): {payload.done_summary[:70]}", "success")
-        return dict(row)
-
-    @app.get("/api/reports/outreach")
-    def list_outreach(channel: str = Query(default="all")) -> list[dict[str, Any]]:
-        with db.connect() as conn:
-            if channel != "all":
-                rows = conn.execute("SELECT * FROM outreach_entries WHERE channel = ? ORDER BY created_at DESC", (channel,)).fetchall()
-            else:
-                rows = conn.execute("SELECT * FROM outreach_entries ORDER BY channel ASC, created_at DESC").fetchall()
-        return [dict(r) for r in rows]
-
-    @app.post("/api/reports/outreach")
-    def create_outreach_entry(payload: OutreachEntryCreate) -> dict[str, Any]:
-        now = utc_now_iso()
-        oid = f"out-{uuid.uuid4().hex[:8]}"
-        sent_at = now if payload.status.lower() in ("отправлено", "опубликовано", "размещено") else None
-        with db.connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO outreach_entries (id, channel, name, contact_or_url, status, sent_at, reply_or_proof, reason_if_not_sent, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (oid, payload.channel, payload.name, payload.contact_or_url, payload.status, sent_at, payload.reply_or_proof, payload.reason_if_not_sent, now),
-            )
-            row = conn.execute("SELECT * FROM outreach_entries WHERE id = ?", (oid,)).fetchone()
-        return dict(row)
-
-    @app.delete("/api/reports/outreach/{entry_id}")
-    def delete_outreach_entry(entry_id: str) -> dict[str, Any]:
-        with db.connect() as conn:
-            conn.execute("DELETE FROM outreach_entries WHERE id = ?", (entry_id,))
-        return {"deleted": True, "id": entry_id}
-
-    # ---- LIVE BROWSER / PLAYWRIGHT CDP CONTROL ----
+    # ---- LIVE BROWSER / PLAYWRIGHT CDP + REMOTE PC CHROME BRIDGE ----
     @app.get("/api/browser/status")
     async def browser_status() -> dict[str, Any]:
         settings = db.get_settings()
@@ -365,26 +298,41 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
 
     @app.post("/api/browser/launch")
     def browser_launch(payload: BrowserLaunchRequest) -> dict[str, Any]:
+        if bridge_hub.is_connected():
+            return {"ok": True, "message": "Chrome-Мост на вашем ПК уже подключён и работает!"}
         res = launch_live_chrome(port=payload.port, start_url=payload.start_url)
         if res.get("ok"):
             db.update_settings({"cdp_url": res["cdp_url"]})
-            db.log("browser", f"Открыт живой Chrome (порт {payload.port}): {payload.start_url}", "success")
+            db.log("browser", f"Открыт Chrome (порт {payload.port})", "success")
         else:
-            db.log("browser", res.get("error", "Ошибка запуска Chrome"), "warning")
+            db.log("browser", res.get("error", "Запустите Chrome-Мост на ПК"), "warning")
         return res
 
     @app.post("/api/browser/navigate")
     async def browser_navigate(payload: BrowserNavigateRequest) -> dict[str, Any]:
+        if bridge_hub.is_connected():
+            res = await bridge_hub.dispatch_job("navigate", {"url": payload.url}, timeout=40.0)
+            if res.get("ok"):
+                db.log("browser", f"Открыта страница в Chrome ПК: {res.get('url', payload.url)}", "success", screenshot_file=res.get("screenshot_file", ""))
+            return res
         settings = db.get_settings()
         return await open_url_and_capture(db, payload.url, cdp_url=str(settings.get("cdp_url") or DEFAULT_CDP_URL))
 
     @app.post("/api/browser/screenshot")
     async def browser_screenshot() -> dict[str, Any]:
+        if bridge_hub.is_connected():
+            return await bridge_hub.dispatch_job("screenshot", {}, timeout=25.0)
         settings = db.get_settings()
         return await capture_active_tab_screenshot(db, cdp_url=str(settings.get("cdp_url") or DEFAULT_CDP_URL))
 
     @app.post("/api/browser/google-flow")
     async def browser_google_flow(payload: FlowPromptRequest) -> dict[str, Any]:
+        full_prompt = f"[{payload.aspect_ratio} vertical cinematic short] {payload.prompt}"
+        if bridge_hub.is_connected():
+            res = await bridge_hub.dispatch_job("google_flow", {"prompt": full_prompt}, timeout=45.0)
+            if res.get("ok"):
+                db.log("veo_flow", res.get("message", "Google Flow открыт в Chrome ПК"), "success", screenshot_file=res.get("screenshot_file", ""))
+            return res
         settings = db.get_settings()
         return await launch_google_flow_prompt(
             db, prompt=payload.prompt, aspect_ratio=payload.aspect_ratio,
@@ -406,45 +354,142 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         await websocket.accept()
         try:
             hello = await websocket.receive_json()
-            machine = str(hello.get("machine_name") or "Windows PC")
+            machine = str(hello.get("machine_name") or hello.get("machine") or "Windows PC")
             await bridge_hub.register(websocket, machine)
-            db.log("browser", f"Подключён локальный Chrome-мост ({machine}).", "success")
+            if "cdp_connected" in hello or "tabs" in hello:
+                bridge_hub.update_heartbeat(
+                    bool(hello.get("cdp_connected", False)),
+                    str(hello.get("browser") or ""),
+                    list(hello.get("tabs") or []),
+                )
+            await websocket.send_json({"type": "ack", "machine": machine})
+            db.log("browser", f"Подключён локальный Chrome-Мост ({machine}).", "success")
             while True:
                 msg = await websocket.receive_json()
-                if msg.get("type") == "heartbeat":
+                mtype = msg.get("type")
+                if mtype == "heartbeat":
                     bridge_hub.update_heartbeat(
                         bool(msg.get("cdp_connected")),
                         str(msg.get("browser") or ""),
                         list(msg.get("tabs") or []),
                     )
+                elif mtype == "job_result":
+                    bridge_hub.resolve_job(str(msg.get("job_id") or ""), dict(msg.get("result") or {}))
         except (WebSocketDisconnect, Exception):
             pass
         finally:
             await bridge_hub.unregister(websocket)
 
-    # ---- COMPETITORS & LIVE PLAYWRIGHT SCRAPER ----
-    @app.post("/api/competitors/collect")
-    def run_collect(payload: CollectRequest) -> dict[str, Any]:
-        summary = collect_competitors(
-            db,
-            target_authors=payload.target_authors,
-            youtube_channel_ids=payload.youtube_channel_ids,
-            reset_existing=payload.reset_existing,
-        )
-        return {"summary": summary, "analysis": analyze_competitors(db)}
-
+    # ---- 100% REAL COMPETITORS SCRAPER (ZERO FAKE DATA!) ----
     @app.post("/api/competitors/scrape-live")
     async def run_live_scrape(payload: LiveScrapeRequest) -> dict[str, Any]:
-        settings = db.get_settings()
-        res = await scrape_competitors_live(
-            db=db,
-            query=payload.query,
-            platforms=payload.platforms,
-            max_per_platform=payload.max_per_platform,
-            headless=payload.headless,
-            cdp_url=str(settings.get("cdp_url") or DEFAULT_CDP_URL),
-        )
-        return {**res, "analysis": analyze_competitors(db)}
+        """
+        100% REAL competitor scraping:
+        - YouTube: ALWAYS works on Render AND locally via pure HTTP (`ytInitialData` + real Channel RSS)!
+        - TikTok / Instagram: executes LIVE via connected PC Chrome Bridge (if on Render) or local Chrome Playwright!
+        """
+        total_scraped = 0
+        errors: list[str] = []
+        screenshots: list[str] = []
+
+        # 1. Real YouTube HTTP scraper (fast, zero Chromium needed — works on Render 100%!)
+        if "youtube" in payload.platforms:
+            yt_res = await scrape_youtube_live_http(
+                db=db,
+                query=payload.query,
+                max_results=payload.max_per_platform,
+                enrich_channel_rss=True,
+            )
+            if yt_res.get("ok"):
+                total_scraped += int(yt_res.get("scraped_count", 0))
+            elif yt_res.get("error"):
+                errors.append(str(yt_res["error"]))
+
+        # 2. Real TikTok / Instagram scraping via connected Chrome Bridge OR local Playwright
+        browser_plats = [p for p in payload.platforms if p in ("tiktok", "instagram")]
+        if browser_plats:
+            if bridge_hub.is_connected():
+                rem = await bridge_hub.dispatch_job(
+                    "scrape_live",
+                    {"query": payload.query, "platforms": browser_plats, "max_per_platform": payload.max_per_platform},
+                    timeout=70.0,
+                )
+                if rem.get("screenshot_url"):
+                    screenshots.append(rem["screenshot_url"])
+                if rem.get("ok"):
+                    now = utc_now_iso()
+                    topic_label = payload.query.split()[0].capitalize()
+                    with db.connect() as conn:
+                        for it in rem.get("items") or []:
+                            plat = it.get("platform", "tiktok")
+                            handle = it.get("handle", "@creator")
+                            views = parse_human_count(str(it.get("views_raw") or ""))
+                            aid = f"auth-rem-{plat[:2]}-{uuid.uuid4().hex[:8]}"
+                            conn.execute(
+                                """
+                                INSERT OR REPLACE INTO competitor_authors (
+                                    id, platform, handle, display_name, profile_url, niche_subtopic,
+                                    followers, avg_views, median_views, source, collected_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                (aid, plat, handle, handle, f"https://www.{plat}.com/{handle}", topic_label, 0, views, max(views, 1), "chrome_bridge_live", now),
+                            )
+                            conn.execute(
+                                """
+                                INSERT OR REPLACE INTO competitor_posts (
+                                    id, author_id, platform, title, url, topic, format, hook_text,
+                                    delivery_style, duration_sec, views, likes, comments, shares, saves,
+                                    engagement_rate, author_median_views, outlier_ratio, is_outlier, published_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                (
+                                    f"post-rem-{uuid.uuid4().hex[:8]}", aid, plat, it.get("title", handle),
+                                    it.get("url", ""), topic_label, f"{plat.capitalize()} LIVE", it.get("title", handle),
+                                    "Собрано через Chrome-Мост на ПК", 30, views, 0, 0, 0, 0, 0.0,
+                                    max(views, 1), 1.0, 0, now,
+                                ),
+                            )
+                            total_scraped += 1
+                    recompute_author_outliers(db)
+                else:
+                    errors.append(str(rem.get("error") or "Ошибка Chrome-Моста"))
+            else:
+                settings = db.get_settings()
+                cdp_status = await check_cdp_status(str(settings.get("cdp_url") or DEFAULT_CDP_URL))
+                if cdp_status.get("connected"):
+                    pw_res = await scrape_competitors_live(
+                        db=db, query=payload.query, platforms=browser_plats,
+                        max_per_platform=payload.max_per_platform, headless=payload.headless,
+                        cdp_url=str(settings.get("cdp_url") or DEFAULT_CDP_URL),
+                    )
+                    total_scraped += int(pw_res.get("scraped_count", 0))
+                    screenshots.extend(pw_res.get("screenshots") or [])
+                    errors.extend(pw_res.get("errors") or [])
+                else:
+                    errors.append(
+                        f"Для живого парсинга {', '.join(p.upper() for p in browser_plats)} подключите Chrome-Мост (вкладка «Браузер LIVE» → скачать .zip → запустить Запустити_Chrome_Міст.bat на ПК). YouTube работает сразу без браузера."
+                    )
+
+        analysis = analyze_competitors(db)
+        return {
+            "ok": total_scraped > 0 or not errors,
+            "scraped_count": total_scraped,
+            "outliers_total": analysis["outlier_count"],
+            "screenshots": screenshots,
+            "errors": errors,
+            "analysis": analysis,
+        }
+
+    @app.post("/api/competitors/import-url")
+    async def import_competitor_url(payload: ImportUrlRequest) -> dict[str, Any]:
+        return await import_real_url_via_oembed(db, payload.url, topic=payload.topic, views=payload.views)
+
+    @app.delete("/api/competitors")
+    def clear_competitors() -> dict[str, Any]:
+        with db.connect() as conn:
+            conn.execute("DELETE FROM competitor_posts")
+            conn.execute("DELETE FROM competitor_authors")
+        return {"cleared": True}
 
     @app.get("/api/competitors")
     def list_competitors(
@@ -478,7 +523,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
 
         where_sql = f"WHERE {' AND '.join(where)}" if where else ""
         with db.connect() as conn:
-            authors = [dict(r) for r in conn.execute("SELECT * FROM competitor_authors ORDER BY followers DESC").fetchall()]
+            authors = [dict(r) for r in conn.execute("SELECT * FROM competitor_authors ORDER BY avg_views DESC").fetchall()]
             posts = [
                 dict(r)
                 for r in conn.execute(
@@ -557,10 +602,10 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             "voices": AVAILABLE_VOICES,
             "music_tracks": AVAILABLE_MUSIC_TRACKS,
             "styles": [
-                {"id": "cartoon_story", "label": "Кинематографичный мультик / Story (Аврора + Пейзаж)"},
-                {"id": "mindful_motion", "label": "Motion-дизайн (Живая волна голоса + Аура)"},
-                {"id": "clip_montage", "label": "Нарезка и склейка своих клипов / Veo + Субтитры"},
-                {"id": "minimal_cards", "label": "Вирусные карточки-инсайты"},
+                {"id": "cartoon_story", "label": "Анимационный Story (пейзаж + боке)"},
+                {"id": "mindful_motion", "label": "Motion-дизайн (живая волна голоса)"},
+                {"id": "clip_montage", "label": "Нарезка и склейка своих клипов / Veo"},
+                {"id": "minimal_cards", "label": "Карточки-инсайты"},
                 {"id": "veo_ai", "label": "Google Veo / Flow AI"},
             ],
             "uploaded_assets": assets,
@@ -590,7 +635,6 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 (asset_id, kind, file.filename or stored, stored, len(content), now),
             )
             row = conn.execute("SELECT * FROM uploaded_assets WHERE id = ?", (asset_id,)).fetchone()
-        db.log("studio", f"Загружен файл ({kind}): {file.filename} ({len(content) // 1024} КБ).", "success")
         return dict(row)
 
     # ---- AI VIDEO STUDIO ----
@@ -703,22 +747,11 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 raise HTTPException(status_code=404, detail="Video not found")
             v = serialize_video_row(row)
         mp4_name, srt_name, synced_srt, actual_dur = render_vertical_short_mp4(
-            video_id=v["id"],
-            title=v["title"],
-            topic=v["topic"],
-            hook=v["hook"],
-            srt_text=v["subtitles_srt"],
-            duration_sec=v["duration_sec"],
-            slot_number=v["slot_number"],
-            style=v["style"],
-            voice=v["voice"],
-            music_mode=v["music_mode"],
-            music_track=v["music_track"],
-            custom_music_file=v["custom_music_file"],
-            music_volume=v["music_volume"],
-            subtitle_style=v["subtitle_style"],
-            resolution=v["resolution"],
-            source_clips=v["source_clips"],
+            video_id=v["id"], title=v["title"], topic=v["topic"], hook=v["hook"],
+            srt_text=v["subtitles_srt"], duration_sec=v["duration_sec"], slot_number=v["slot_number"],
+            style=v["style"], voice=v["voice"], music_mode=v["music_mode"], music_track=v["music_track"],
+            custom_music_file=v["custom_music_file"], music_volume=v["music_volume"],
+            subtitle_style=v["subtitle_style"], resolution=v["resolution"], source_clips=v["source_clips"],
             use_tts=True,
         )
         with db.connect() as conn:
@@ -727,7 +760,6 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 (mp4_name, srt_name, synced_srt, actual_dur, utc_now_iso(), video_id),
             )
             fresh = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
-        db.log("studio", f"Перерендерен HD MP4 для «{v['title']}» ({actual_dur}с, синхронный TTS + караоке).", "success")
         return serialize_video_row(fresh)
 
     @app.delete("/api/videos/{video_id}")
@@ -757,7 +789,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         with db.connect() as conn:
             v_count = conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0]
         if v_count == 0:
-            generate_three_videos(db, count=3, render_mp4=True, use_llm=False)
+            raise HTTPException(status_code=400, detail="Сначала создайте хотя бы одно видео во вкладке «Студия».")
         boost_override: dict[str, Any] = {
             "allow_comments": payload.allow_comments,
             "allow_duet": payload.allow_duet,
@@ -775,11 +807,12 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             mode=payload.mode,
             boost_override=boost_override,
             account_ids=payload.account_ids or None,
+            bridge_hub=bridge_hub,
         )
         return {"publications": pubs, "count": len(pubs)}
 
     @app.post("/api/publications/verify")
-    def run_verify(live_http_check: bool = Query(default=False)) -> dict[str, Any]:
+    def run_verify(live_http_check: bool = Query(default=True)) -> dict[str, Any]:
         pubs = verify_publications_visibility(db, live_http_check=live_http_check)
         return {"publications": pubs, "verified_count": len(pubs)}
 
@@ -854,41 +887,37 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             ).fetchone()
         return serialize_publication_row(row)
 
-    # ---- FULL AUTOPILOT ----
+    # ---- REAL FULL CYCLE (REAL YOUTUBE SCRAPE -> 3 REAL HD VIDEOS -> REAL DRAFT/PUBLISH) ----
     @app.post("/api/agent/run-full-cycle")
     async def run_full_agent_cycle(render_mp4: bool = Query(default=True), use_tts: bool = Query(default=True)) -> dict[str, Any]:
-        col = collect_competitors(db, target_authors=52)
+        settings = db.get_settings()
+        query = str(settings.get("niche") or "психология тревожность дыхание")
+        yt_res = await scrape_youtube_live_http(db, query=query, max_results=16, enrich_channel_rss=True)
         vids = generate_three_videos(db, count=3, render_mp4=render_mp4, use_llm=True, use_tts=use_tts)
-        pubs = await publish_videos_async(db, video_ids=[v["id"] for v in vids], platforms=["tiktok", "instagram", "youtube"], mode="auto")
-        verified = verify_publications_visibility(db, live_http_check=False)
+        pubs = await publish_videos_async(
+            db,
+            video_ids=[v["id"] for v in vids],
+            platforms=["tiktok", "instagram", "youtube"],
+            mode="auto",
+            bridge_hub=bridge_hub,
+        )
         metrics = compute_metrics_summary(db)
-        build_presentation_html(db)
-        db.log("autopilot", "Полный цикл завершён: 52 автора → 3 HD видео → 9 публикаций → проверка видимости → презентация и Excel обновлены.", "success")
+        db.log(
+            "autopilot",
+            f"Реальный цикл завершён: спарсено {yt_res.get('scraped_count', 0)} YouTube видео → создано {len(vids)} HD видео → подготовлено {len(pubs)} постов.",
+            "success",
+        )
         return {
-            "collected": col,
+            "collected": yt_res,
             "videos_count": len(vids),
             "publications_count": len(pubs),
-            "verified_count": len(verified),
             "super_result": metrics["super_result"],
         }
 
-    # ---- METRICS, EXCEL (.XLSX) & PRESENTATION EXPORTS ----
+    # ---- METRICS & DATA EXPORT ----
     @app.get("/api/metrics/summary")
     def get_metrics_summary() -> dict[str, Any]:
         return compute_metrics_summary(db)
-
-    @app.get("/api/export/report.xlsx")
-    def download_excel_report() -> Response:
-        data = build_excel_report_bytes(db)
-        return Response(
-            content=data,
-            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": 'attachment; filename="MindSpace_AI_GoogleDrive_Report.xlsx"'},
-        )
-
-    @app.get("/api/export/presentation.html")
-    def view_presentation_html() -> HTMLResponse:
-        return HTMLResponse(content=build_presentation_html(db))
 
     @app.get("/api/export/report.md")
     def download_markdown_report() -> PlainTextResponse:
@@ -896,7 +925,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         return PlainTextResponse(
             content=md,
             media_type="text/markdown; charset=utf-8",
-            headers={"Content-Disposition": 'attachment; filename="mindspace_ai_report.md"'},
+            headers={"Content-Disposition": 'attachment; filename="mindspace_report.md"'},
         )
 
     @app.get("/api/export/report.json")
@@ -924,7 +953,6 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             "tiktok_boost_tag": s.get("tiktok_boost_tag", "#CreatorSearchInsights"),
             "instagram_boost_tag": s.get("instagram_boost_tag", "#reels"),
             "youtube_boost_tag": s.get("youtube_boost_tag", "#shorts"),
-            "drive_sheet_url": s.get("drive_sheet_url", ""),
             "openai_api_key": "••••" + s["openai_api_key"][-4:] if s.get("openai_api_key") else "",
             "gemini_api_key": "••••" + s["gemini_api_key"][-4:] if s.get("gemini_api_key") else "",
             "youtube_api_key": "••••" + s["youtube_api_key"][-4:] if s.get("youtube_api_key") else "",
@@ -947,7 +975,6 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         db.update_settings(patch)
         if "outlier_threshold" in patch:
             recompute_author_outliers(db, threshold=float(patch["outlier_threshold"]))
-        db.log("settings", "Настройки AI-агента, Playwright и API сохранены.", "info")
         return get_settings_api()
 
     # ---- MEDIA & SCREENSHOT FILES ----

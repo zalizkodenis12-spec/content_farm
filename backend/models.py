@@ -4,7 +4,6 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 Platform = Literal["tiktok", "instagram", "youtube"]
-AllPlatform = Literal["tiktok", "instagram", "youtube", "whatsapp", "facebook"]
 VideoStyle = Literal["cartoon_story", "mindful_motion", "clip_montage", "veo_ai", "minimal_cards"]
 MusicMode = Literal["replace_builtin", "replace_custom", "keep_with_music", "voice_only", "muted_for_platform"]
 SubtitleStyle = Literal["capcut_pop", "minimal_mint", "classic_card", "none"]
@@ -12,7 +11,7 @@ ResolutionMode = Literal["hd_720", "fhd_1080"]
 
 
 class AccountCreate(BaseModel):
-    platform: AllPlatform
+    platform: Platform
     handle: str = Field(..., min_length=1)
     display_name: str = Field(..., min_length=1)
     profile_url: str = Field(default="")
@@ -39,23 +38,6 @@ class AccountUpdate(BaseModel):
     is_active: Optional[bool] = None
 
 
-class InterimReportCreate(BaseModel):
-    report_type: Literal["started", "checkpoint_2h", "finished"] = "checkpoint_2h"
-    done_summary: str = Field(..., min_length=2)
-    result_summary: str = ""
-    in_progress: str = ""
-    drive_sheet_url: str = ""
-
-
-class OutreachEntryCreate(BaseModel):
-    channel: Literal["whatsapp", "facebook", "real_estate"]
-    name: str = Field(..., min_length=1)
-    contact_or_url: str = ""
-    status: str = "В работе"
-    reply_or_proof: str = ""
-    reason_if_not_sent: str = ""
-
-
 class WorkspaceStateUpdate(BaseModel):
     state: dict[str, Any]
 
@@ -65,10 +47,10 @@ class CompetitorAuthorCreate(BaseModel):
     handle: str = Field(..., min_length=1)
     display_name: str = Field(..., min_length=1)
     profile_url: str = Field(..., min_length=4)
-    niche_subtopic: str = "Осознанность"
-    followers: int = 15000
-    avg_views: int = 8000
-    median_views: int = 6500
+    niche_subtopic: str = "Психология"
+    followers: int = 0
+    avg_views: int = 0
+    median_views: int = 1
     source: str = "manual_public"
 
 
@@ -80,7 +62,7 @@ class CompetitorPostCreate(BaseModel):
     topic: str
     format: str
     hook_text: str
-    duration_sec: int = Field(default=32, ge=5, le=180)
+    duration_sec: int = Field(default=30, ge=5, le=600)
     views: int = Field(default=0, ge=0)
     likes: int = Field(default=0, ge=0)
     comments: int = Field(default=0, ge=0)
@@ -89,16 +71,16 @@ class CompetitorPostCreate(BaseModel):
     published_at: Optional[str] = None
 
 
-class CollectRequest(BaseModel):
-    target_authors: int = Field(default=52, ge=10, le=100)
-    youtube_channel_ids: list[str] = Field(default_factory=list)
-    reset_existing: bool = False
+class ImportUrlRequest(BaseModel):
+    url: str = Field(..., min_length=8)
+    topic: str = "Психология"
+    views: int = Field(default=0, ge=0)
 
 
 class LiveScrapeRequest(BaseModel):
-    query: str = Field(default="психология тревожность осознанность", min_length=2)
-    platforms: list[Platform] = Field(default_factory=lambda: ["youtube", "tiktok"])
-    max_per_platform: int = Field(default=12, ge=3, le=40)
+    query: str = Field(default="психология тревожность дыхание", min_length=2)
+    platforms: list[Platform] = Field(default_factory=lambda: ["youtube"])
+    max_per_platform: int = Field(default=15, ge=3, le=40)
     headless: bool = False
 
 
@@ -143,8 +125,6 @@ class GenerateVideosRequest(BaseModel):
     subtitle_style: SubtitleStyle = "capcut_pop"
     resolution: ResolutionMode = "hd_720"
     duration_sec: int = Field(default=20, ge=8, le=60)
-    topic_override: Optional[str] = None
-    custom_prompt: str = ""
     render_mp4: bool = True
     use_llm: bool = True
     use_tts: bool = True
@@ -177,7 +157,7 @@ class PublishRequest(BaseModel):
     video_ids: list[str] = Field(default_factory=list)
     platforms: list[Platform] = Field(default_factory=lambda: ["tiktok", "instagram", "youtube"])
     account_ids: dict[str, str] = Field(default_factory=dict)
-    mode: Literal["auto", "playwright_live", "sandbox", "live_api", "webhook"] = "auto"
+    mode: Literal["auto", "playwright_live", "sandbox", "live_api", "webhook"] = "playwright_live"
     stop_before_publish: Optional[bool] = None
     allow_comments: bool = True
     allow_duet: bool = True
@@ -229,7 +209,6 @@ class SettingsUpdateRequest(BaseModel):
     tiktok_boost_tag: Optional[str] = None
     instagram_boost_tag: Optional[str] = None
     youtube_boost_tag: Optional[str] = None
-    drive_sheet_url: Optional[str] = None
     openai_api_key: Optional[str] = None
     gemini_api_key: Optional[str] = None
     youtube_api_key: Optional[str] = None

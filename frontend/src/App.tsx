@@ -59,16 +59,16 @@ export const App: React.FC = () => {
   const handleRunAutopilot = async () => {
     setAutopilotBusy(true);
     notify(
-      'Запущен полный цикл AI-агента',
-      '52 конкурента → 3 HD видео с нейронной озвучкой → 9 постов с #CreatorSearchInsights → проверка видимости...',
+      'Запущен реальный цикл AI-агента',
+      'Живой парсинг YouTube → 3 HD-видео с озвучкой → подготовка 9 публикаций...',
       'info',
     );
     try {
       const res = await api.runFullCycle(true, true);
       await loadOverview();
       notify(
-        'Полный цикл завершён!',
-        `Создано ${res.videos_count} HD видео, опубликовано ${res.publications_count} постов, проверено ${res.verified_count}.`,
+        'Цикл завершён!',
+        `Спарсено ${res.collected?.scraped_count ?? 0} видео, создано ${res.videos_count} HD-роликов, подготовлено ${res.publications_count} постов.`,
         'success',
       );
     } catch (e) {
