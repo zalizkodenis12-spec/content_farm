@@ -50,21 +50,12 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           onClick={() => onChangeTab('overview')}
           className="flex items-center gap-2.5 min-w-0 flex-1 md:flex-initial text-left cursor-pointer focus:outline-none"
         >
-          <div className="relative flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-gradient-to-br from-[#6CE5A4] to-[#32C374] shadow-sm shrink-0 border border-[#9AE6BC]">
+          <div className="flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-gradient-to-br from-[#6CE5A4] to-[#32C374] shadow-sm shrink-0 border border-[#9AE6BC]">
             <Sparkles className="w-4.5 h-4.5 sm:w-5 sm:h-5 text-white" />
-            <span
-              title={chromeLive ? 'Chrome подключён' : 'Chrome не подключён'}
-              className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-white ${
-                chromeLive ? 'bg-[#28B86A]' : 'bg-[#B7E8CC]'
-              }`}
-            />
           </div>
-          <div className="min-w-0 leading-tight">
-            <span className="font-display font-extrabold text-[15.5px] tracking-tight text-[#0F3B24] block truncate">
-              MindSpace AI
-            </span>
-            <span className="text-[11px] font-semibold text-[#4E7E64] tabular-nums block truncate">
-              {chromeLive ? 'Chrome подключён' : 'TikTok · IG · YouTube'}
+          <div className="min-w-0 leading-none">
+            <span className="font-display font-extrabold text-[17px] tracking-tight text-[#0F3B24] block truncate">
+              MindSpaseAi
             </span>
           </div>
         </button>

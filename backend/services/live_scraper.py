@@ -7,7 +7,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from statistics import median
 from typing import Any
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, unquote
 
 import httpx
 
@@ -113,163 +113,207 @@ async def _fetch_youtube_channel_rss_async(client: httpx.AsyncClient, channel_id
         return []
 
 
+def _clean_handle(raw_canonical_or_url: str, fallback_name: str) -> str:
+    """Decode percent-encoded Cyrillic/UTF-8 YouTube handles and keep them crisp and readable."""
+    decoded = unquote(raw_canonical_or_url or "").strip()
+    m = re.search(r"@([^/?#&]+)", decoded)
+    if m:
+        h = m.group(1).strip()
+    else:
+        h = re.sub(r"[^a-zA-Z0-9а-яА-ЯёЁіІїЇєЄ._-]", "", (fallback_name or "").strip())
+    h = h[:26].strip("._-")
+    return f"@{h}" if h else "@creator"
+
+
+def _parse_short_duration(text: str, default_sec: int = 24) -> int:
+    """Extract duration in seconds from accessibility text if present, clamped to <= 60s for Shorts."""
+    if not text:
+        return default_sec
+    s = text.lower()
+    m = re.search(r"(\d{1,2})\s*(?:сек|sec|с\b)", s)
+    if m:
+        val = int(m.group(1))
+        if 3 <= val <= 60:
+            return val
+    m2 = re.search(r"0:(\d{2})", s)
+    if m2:
+        val = int(m2.group(1))
+        if 3 <= val <= 60:
+            return val
+    return default_sec
+
+
 async def scrape_youtube_live_http(
     db: Database,
     query: str,
     max_results: int = 20,
     enrich_channel_rss: bool = True,
+    max_duration_sec: int = 60,
 ) -> dict[str, Any]:
     """
-    100% REAL YouTube live scraper using pure HTTP (`ytInitialData` + public YouTube Channel RSS).
+    100% REAL YouTube SHORTS-ONLY live scraper using pure HTTP (`ytInitialData` + oEmbed + Channel RSS baseline).
+    Strictly filters out long videos (> 60s) and decodes Cyrillic handles cleanly.
     Works cleanly on Render Free Tier AND locally with ZERO Chromium dependency!
-    Every video link, channel link, view count, and duration is 100% real and verifiable.
     """
     clean_q = query.strip() or "психология тревога дыхание"
-    search_url = f"https://www.youtube.com/results?search_query={quote_plus(clean_q)}"
+    # Search specifically for YouTube Shorts (sp=EgIYAQ%3D%3D = under 4 min, plus #shorts query)
+    search_urls = [
+        f"https://www.youtube.com/results?search_query={quote_plus(clean_q + ' #shorts')}&sp=EgIYAQ%3D%3D",
+        f"https://www.youtube.com/results?search_query={quote_plus(clean_q)}&sp=EgIYAQ%3D%3D",
+    ]
     now = utc_now_iso()
     found_videos: list[dict[str, Any]] = []
+    seen_vids: set[str] = set()
 
-    async with httpx.AsyncClient(headers=BROWSER_HEADERS, follow_redirects=True, timeout=14.0) as client:
-        resp = await client.get(search_url)
-        if resp.status_code != 200:
-            return {"ok": False, "scraped_count": 0, "authors_added": 0, "error": f"YouTube HTTP {resp.status_code}"}
-
-        m = re.search(r"var ytInitialData = (\{.*?\});</script>", resp.text)
-        if not m:
-            return {"ok": False, "scraped_count": 0, "authors_added": 0, "error": "Не удалось извлечь данные поиска YouTube."}
-
-        data = json.loads(m.group(1))
-        seen_vids: set[str] = set()
-
-        def walk(obj: Any) -> None:
-            if len(found_videos) >= max_results:
-                return
-            if isinstance(obj, dict):
-                if "shortsLockupViewModel" in obj:
-                    sl = obj["shortsLockupViewModel"]
-                    vid_id = str(
-                        sl.get("onTap", {})
-                        .get("innertubeCommand", {})
-                        .get("reelWatchEndpoint", {})
-                        .get("videoId")
-                        or ""
-                    ).strip()
-                    if vid_id and vid_id not in seen_vids:
-                        om = sl.get("overlayMetadata") or {}
-                        title = str((om.get("primaryText") or {}).get("content") or "").strip()
-                        views_txt = ""
-                        if isinstance(om.get("secondaryText"), dict):
-                            views_txt = str(om["secondaryText"].get("content") or "")
-                        if not views_txt:
-                            parts = (om.get("secondRow") or {}).get("metadataParts") or []
-                            if parts and isinstance(parts[0], dict):
-                                views_txt = str((parts[0].get("text") or {}).get("content") or "")
-                        if not views_txt:
-                            views_txt = str(sl.get("accessibilityText") or "")
-                        if not title:
-                            acc = str(sl.get("accessibilityText") or "")
-                            qm = re.search(r'"([^"]+)"', acc)
-                            title = qm.group(1).split(",")[0].strip() if qm else acc[:90]
-                        views = parse_views_text(views_txt)
-                        if title:
-                            seen_vids.add(vid_id)
-                            found_videos.append(
-                                {
-                                    "video_id": vid_id,
-                                    "channel_id": f"sh-{vid_id[:10]}",
-                                    "handle": f"@shorts_{vid_id[:6]}",
-                                    "display_name": "YouTube Shorts",
-                                    "profile_url": f"https://www.youtube.com/shorts/{vid_id}",
-                                    "title": title[:120],
-                                    "url": f"https://www.youtube.com/shorts/{vid_id}",
-                                    "duration_sec": 35,
-                                    "views": views,
-                                    "format": "YouTube Shorts",
-                                    "needs_oembed": True,
-                                }
-                            )
-                elif "videoRenderer" in obj:
-                    vr = obj["videoRenderer"]
-                    vid_id = str(vr.get("videoId") or "").strip()
-                    if not vid_id or vid_id in seen_vids:
-                        return
-                    title = "".join(r.get("text", "") for r in (vr.get("title", {}).get("runs") or [])).strip()
-                    ch_runs = vr.get("ownerText", {}).get("runs") or []
-                    ch_name = (ch_runs[0].get("text", "") if ch_runs else "").strip() or "YouTube Channel"
-                    browse = ch_runs[0].get("navigationEndpoint", {}).get("browseEndpoint", {}) if ch_runs else {}
-                    ch_id = str(browse.get("browseId") or "").strip()
-                    canonical = str(browse.get("canonicalBaseUrl") or "").strip()
-                    views_txt = str(vr.get("viewCountText", {}).get("simpleText") or "")
-                    dur_txt = str(vr.get("lengthText", {}).get("simpleText") or "")
-                    dur_sec = parse_duration_text(dur_txt)
+    def walk(obj: Any) -> None:
+        if len(found_videos) >= max_results:
+            return
+        if isinstance(obj, dict):
+            if "shortsLockupViewModel" in obj:
+                sl = obj["shortsLockupViewModel"]
+                vid_id = str(
+                    sl.get("onTap", {})
+                    .get("innertubeCommand", {})
+                    .get("reelWatchEndpoint", {})
+                    .get("videoId")
+                    or ""
+                ).strip()
+                if vid_id and vid_id not in seen_vids:
+                    om = sl.get("overlayMetadata") or {}
+                    title = str((om.get("primaryText") or {}).get("content") or "").strip()
+                    views_txt = ""
+                    if isinstance(om.get("secondaryText"), dict):
+                        views_txt = str(om["secondaryText"].get("content") or "")
+                    if not views_txt:
+                        parts = (om.get("secondRow") or {}).get("metadataParts") or []
+                        if parts and isinstance(parts[0], dict):
+                            views_txt = str((parts[0].get("text") or {}).get("content") or "")
+                    acc = str(sl.get("accessibilityText") or "")
+                    if not views_txt:
+                        views_txt = acc
+                    if not title:
+                        qm = re.search(r'"([^"]+)"', acc)
+                        title = qm.group(1).split(",")[0].strip() if qm else acc[:90]
                     views = parse_views_text(views_txt)
-                    if title and vid_id:
+                    dur_sec = _parse_short_duration(acc, default_sec=24)
+                    if title and dur_sec <= max_duration_sec:
                         seen_vids.add(vid_id)
-                        handle = canonical.lstrip("/") if canonical.startswith("/@") else f"@{re.sub(r'[^a-zA-Z0-9а-яА-Я._]', '', ch_name)[:22]}"
-                        profile_url = (
-                            f"https://www.youtube.com{canonical}"
-                            if canonical.startswith("/")
-                            else (f"https://www.youtube.com/channel/{ch_id}" if ch_id else "https://www.youtube.com")
-                        )
-                        is_short = dur_sec <= 65
-                        video_url = f"https://www.youtube.com/shorts/{vid_id}" if is_short else f"https://www.youtube.com/watch?v={vid_id}"
                         found_videos.append(
                             {
                                 "video_id": vid_id,
-                                "channel_id": ch_id or f"ch-{vid_id[:8]}",
-                                "handle": handle,
-                                "display_name": ch_name[:64],
-                                "profile_url": profile_url,
+                                "channel_id": f"sh-{vid_id[:10]}",
+                                "handle": f"@short_{vid_id[:6]}",
+                                "display_name": "YouTube Shorts",
+                                "profile_url": f"https://www.youtube.com/shorts/{vid_id}",
                                 "title": title[:120],
-                                "url": video_url,
+                                "url": f"https://www.youtube.com/shorts/{vid_id}",
                                 "duration_sec": dur_sec,
                                 "views": views,
-                                "format": "YouTube Shorts" if is_short else "YouTube видео",
-                                "needs_oembed": False,
+                                "format": "YouTube Shorts",
+                                "needs_oembed": True,
                             }
                         )
-                for v in obj.values():
-                    walk(v)
-            elif isinstance(obj, list):
-                for item in obj:
-                    walk(item)
+            elif "videoRenderer" in obj:
+                vr = obj["videoRenderer"]
+                vid_id = str(vr.get("videoId") or "").strip()
+                if not vid_id or vid_id in seen_vids:
+                    return
+                dur_txt = str(vr.get("lengthText", {}).get("simpleText") or "")
+                dur_sec = parse_duration_text(dur_txt)
+                # STRICTLY SHORTS ONLY — reject any video longer than max_duration_sec (default 60s)!
+                if dur_sec <= 0 or dur_sec > max_duration_sec:
+                    return
+                title = "".join(r.get("text", "") for r in (vr.get("title", {}).get("runs") or [])).strip()
+                ch_runs = vr.get("ownerText", {}).get("runs") or []
+                ch_name = (ch_runs[0].get("text", "") if ch_runs else "").strip() or "YouTube Channel"
+                browse = ch_runs[0].get("navigationEndpoint", {}).get("browseEndpoint", {}) if ch_runs else {}
+                ch_id = str(browse.get("browseId") or "").strip()
+                canonical = unquote(str(browse.get("canonicalBaseUrl") or "").strip())
+                views_txt = str(vr.get("viewCountText", {}).get("simpleText") or "")
+                views = parse_views_text(views_txt)
+                if title and vid_id:
+                    seen_vids.add(vid_id)
+                    handle = _clean_handle(canonical, ch_name)
+                    profile_url = (
+                        f"https://www.youtube.com{canonical}"
+                        if canonical.startswith("/")
+                        else (f"https://www.youtube.com/channel/{ch_id}" if ch_id else "https://www.youtube.com")
+                    )
+                    found_videos.append(
+                        {
+                            "video_id": vid_id,
+                            "channel_id": ch_id or f"ch-{vid_id[:8]}",
+                            "handle": handle,
+                            "display_name": ch_name[:48],
+                            "profile_url": profile_url,
+                            "title": title[:120],
+                            "url": f"https://www.youtube.com/shorts/{vid_id}",
+                            "duration_sec": dur_sec,
+                            "views": views,
+                            "format": "YouTube Shorts",
+                            "needs_oembed": False,
+                        }
+                    )
+            for v in obj.values():
+                walk(v)
+        elif isinstance(obj, list):
+            for item in obj:
+                walk(item)
 
-        walk(data)
+    async with httpx.AsyncClient(headers=BROWSER_HEADERS, follow_redirects=True, timeout=14.0) as client:
+        for s_url in search_urls:
+            if len(found_videos) >= max_results:
+                break
+            resp = await client.get(s_url)
+            if resp.status_code != 200:
+                continue
+            m = re.search(r"var ytInitialData = (\{.*?\});</script>", resp.text)
+            if m:
+                try:
+                    walk(json.loads(m.group(1)))
+                except Exception:
+                    continue
 
-        # Concurrently enrich Shorts with real channel name & profile URL via YouTube oEmbed
-        shorts_to_enrich = [v for v in found_videos if v.get("needs_oembed")][:14]
+        if not found_videos:
+            return {"ok": False, "scraped_count": 0, "authors_added": 0, "error": "Не найдено коротких Shorts по этому запросу."}
+
+        # Concurrently enrich Shorts with real decoded author name & profile URL via YouTube oEmbed
+        shorts_to_enrich = [v for v in found_videos if v.get("needs_oembed")][:max_results]
         if shorts_to_enrich:
             oembed_results = await asyncio.gather(*[_fetch_youtube_oembed_async(client, v["video_id"]) for v in shorts_to_enrich])
             for v, info in zip(shorts_to_enrich, oembed_results):
                 if info.get("author_name"):
-                    v["display_name"] = info["author_name"][:64]
+                    v["display_name"] = info["author_name"][:48]
                 if info.get("author_url"):
-                    v["profile_url"] = info["author_url"]
-                    hm = re.search(r"@([A-Za-z0-9_.-]+)", info["author_url"])
-                    v["handle"] = f"@{hm.group(1)}" if hm else f"@{re.sub(r'[^a-zA-Z0-9а-яА-Я._]', '', v['display_name'])[:22]}"
-                    v["channel_id"] = f"handle-{v['handle'].lstrip('@')[:18]}"
+                    v["profile_url"] = unquote(info["author_url"])
+                    v["handle"] = _clean_handle(info["author_url"], v["display_name"])
+                    v["channel_id"] = f"handle-{re.sub(r'[^a-zA-Z0-9а-яА-Я]', '', v['handle'])[:20] or v['video_id'][:8]}"
 
-        # Concurrently fetch real RSS channel history for up to 10 discovered UC channels to compute TRUE author medians!
-        rss_by_channel: dict[str, list[dict[str, Any]]] = {}
-        if enrich_channel_rss and found_videos:
-            unique_ch_ids = list(dict.fromkeys(v["channel_id"] for v in found_videos if v["channel_id"].startswith("UC")))[:10]
-            rss_results = await asyncio.gather(*[_fetch_youtube_channel_rss_async(client, cid) for cid in unique_ch_ids])
-            for cid, entries in zip(unique_ch_ids, rss_results):
-                if entries:
-                    rss_by_channel[cid] = entries
+        # Optionally fetch RSS view baseline for UC channels (NEVER inserting long RSS videos as posts!)
+        rss_medians: dict[str, int] = {}
+        if enrich_channel_rss:
+            unique_ch_ids = list(dict.fromkeys(v["channel_id"] for v in found_videos if v["channel_id"].startswith("UC")))[:8]
+            if unique_ch_ids:
+                rss_results = await asyncio.gather(*[_fetch_youtube_channel_rss_async(client, cid) for cid in unique_ch_ids])
+                for cid, entries in zip(unique_ch_ids, rss_results):
+                    vals = [e["views"] for e in entries if e["views"] > 0]
+                    if vals:
+                        rss_medians[cid] = max(int(median(vals)), 1)
 
-    topic_label = clean_q.split()[0].capitalize() if clean_q else "Видео"
+    # Compute niche baseline median across all scraped Shorts so single-video authors get real relative outlier scores
+    all_scraped_views = [v["views"] for v in found_videos if v["views"] > 0]
+    niche_median = max(int(median(all_scraped_views)) if all_scraped_views else 1000, 1)
+
+    topic_label = clean_q.split()[0].capitalize() if clean_q else "Shorts"
     authors_saved = 0
     posts_saved = 0
 
     with db.connect() as conn:
         for v in found_videos:
             ch_id = v["channel_id"]
-            author_id = f"auth-yt-{ch_id[:16]}"
-            rss_entries = rss_by_channel.get(ch_id, [])
-            all_views = [v["views"]] + [e["views"] for e in rss_entries if e["views"] > 0]
-            med_views = max(int(median(all_views)) if all_views else max(v["views"], 1), 1)
-            avg_views = max(int(sum(all_views) / len(all_views)) if all_views else med_views, 1)
+            author_id = f"auth-yt-{ch_id[:18]}"
+            med_views = rss_medians.get(ch_id) or niche_median
+            avg_views = max(int((v["views"] + med_views) / 2), 1)
 
             conn.execute(
                 """
@@ -278,6 +322,7 @@ async def scrape_youtube_live_http(
                     followers, avg_views, median_views, source, collected_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
+                    handle=excluded.handle,
                     display_name=excluded.display_name,
                     profile_url=excluded.profile_url,
                     avg_views=excluded.avg_views,
@@ -286,13 +331,12 @@ async def scrape_youtube_live_http(
                 """,
                 (
                     author_id, "youtube", v["handle"], v["display_name"], v["profile_url"],
-                    topic_label, 0, avg_views, med_views, "youtube_live_http", now,
+                    topic_label, 0, avg_views, med_views, "youtube_shorts_live", now,
                 ),
             )
             authors_saved += 1
 
-            # Save the searched video
-            ratio = round(v["views"] / med_views, 2)
+            ratio = round(v["views"] / max(med_views, 1), 2)
             conn.execute(
                 """
                 INSERT OR REPLACE INTO competitor_posts (
@@ -303,40 +347,17 @@ async def scrape_youtube_live_http(
                 """,
                 (
                     f"post-yt-{v['video_id']}", author_id, "youtube", v["title"], v["url"],
-                    topic_label, v["format"], v["title"], "Реальные данные YouTube (поиск + RSS канала)",
-                    v["duration_sec"], v["views"], 0, 0, 0, 0, 0.0, med_views, ratio,
+                    topic_label, "YouTube Shorts", v["title"], "YouTube Shorts (до 60 сек)",
+                    min(int(v["duration_sec"]), 60), v["views"], 0, 0, 0, 0, 0.0, med_views, ratio,
                     1 if ratio >= 2.5 else 0, now,
                 ),
             )
             posts_saved += 1
 
-            # Also save channel's real RSS baseline posts (up to 4) so outlier math uses real author baseline!
-            for e in rss_entries[:4]:
-                if e["video_id"] == v["video_id"]:
-                    continue
-                e_ratio = round(e["views"] / med_views, 2)
-                e_er = round((e["likes"] / max(e["views"], 1)) * 100, 2) if e["likes"] else 0.0
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO competitor_posts (
-                        id, author_id, platform, title, url, topic, format, hook_text,
-                        delivery_style, duration_sec, views, likes, comments, shares, saves,
-                        engagement_rate, author_median_views, outlier_ratio, is_outlier, published_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        f"post-yt-{e['video_id']}", author_id, "youtube", e["title"], e["url"],
-                        topic_label, "YouTube RSS (база автора)", e["title"],
-                        "Официальный публичный RSS канала", 45, e["views"], e["likes"], 0, 0, 0,
-                        e_er, med_views, e_ratio, 1 if e_ratio >= 2.5 else 0, e["published_at"],
-                    ),
-                )
-                posts_saved += 1
-
     outliers = recompute_author_outliers(db)
     db.log(
         "scraper",
-        f"YouTube LIVE: спарсено {posts_saved} реальных видео ({authors_saved} авторов) по запросу «{clean_q}», аутлайеров: {outliers}.",
+        f"YouTube Shorts LIVE: спарсено {posts_saved} коротких Shorts ({authors_saved} авторов) по запросу «{clean_q}», аутлайеров: {outliers}.",
         "success",
     )
     return {
@@ -376,9 +397,8 @@ async def import_real_url_via_oembed(db: Database, url: str, topic: str = "Пс�
                     d = r.json()
                     title = str(d.get("title") or title)[:120]
                     author_name = str(d.get("author_name") or author_name)[:64]
-                    author_url = str(d.get("author_url") or author_url)
-                    m = re.search(r"@([A-Za-z0-9_.-]+)", author_url)
-                    handle = f"@{m.group(1)}" if m else f"@{re.sub(r'[^a-zA-Z0-9а-яА-Я._]', '', author_name)[:20]}"
+                    author_url = unquote(str(d.get("author_url") or author_url))
+                    handle = _clean_handle(author_url, author_name)
         except Exception:
             pass
 

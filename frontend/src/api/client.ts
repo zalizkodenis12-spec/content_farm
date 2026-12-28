@@ -78,6 +78,42 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ prompt, aspect_ratio }) },
     ),
 
+  planGoogleFlow: (payload: {
+    idea: string;
+    topic?: string;
+    total_duration_sec: number;
+    clip_duration_sec?: number;
+    visual_style: 'cinematic_nature' | 'pixar_3d' | 'minimal_studio' | 'ethereal_zen';
+  }) =>
+    request<{
+      total_duration_sec: number;
+      clip_duration_sec: number;
+      clip_count: number;
+      visual_style: string;
+      generator: string;
+      scenes: {
+        scene_number: number;
+        start_sec: number;
+        end_sec: number;
+        duration_sec: number;
+        role: string;
+        ru_summary: string;
+        prompt: string;
+      }[];
+    }>('/api/flow/plan', { method: 'POST', body: JSON.stringify({ clip_duration_sec: 4, ...payload }) }),
+
+  runGoogleFlowSequence: (payload: { prompts: string[]; auto_submit?: boolean; delay_sec?: number }) =>
+    request<{
+      ok: boolean;
+      completed_count?: number;
+      message?: string;
+      screenshot_url?: string;
+      error?: string;
+    }>('/api/browser/google-flow-sequence', {
+      method: 'POST',
+      body: JSON.stringify({ auto_submit: true, delay_sec: 10, ...payload }),
+    }),
+
   // Accounts (Unlimited Multi-Account + Health Audit)
   listAccounts: () => request<AccountItem[]>('/api/accounts'),
 

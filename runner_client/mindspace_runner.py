@@ -99,22 +99,92 @@ async def execute_job(action: str, params: dict[str, Any], cdp_url: str, server_
 
         if action == "google_flow":
             prompt = str(params.get("prompt") or "")
+            auto_submit = bool(params.get("auto_submit", False))
             page = await context.new_page()
             await page.bring_to_front()
             await page.goto("https://labs.google/fx/tools/flow", wait_until="domcontentloaded", timeout=30000)
             await asyncio.sleep(2.2)
             box = page.locator('textarea, [contenteditable="true"]').first
             filled = False
+            submitted = False
             if await box.count() > 0:
                 await box.click()
+                await box.fill("")
                 await box.fill(prompt)
                 filled = True
+                if auto_submit:
+                    await asyncio.sleep(0.5)
+                    submit_btn = page.locator(
+                        'button[type="submit"], button:has-text("Generate"), button:has-text("Create"), button[aria-label*="Generate"], button[aria-label*="Send"], button[aria-label*="Create"]'
+                    ).first
+                    if await submit_btn.count() > 0 and await submit_btn.is_enabled():
+                        await submit_btn.click()
+                        submitted = True
+                    else:
+                        await page.keyboard.press("Enter")
+                        submitted = True
             return {
                 "ok": True,
                 "filled": filled,
+                "submitted": submitted,
                 "url": page.url,
-                "message": "Google Flow открыт в вашем Chrome, промпт вставлен!" if filled else "Google Flow открыт (войдите в Google и вставьте промпт).",
+                "message": (
+                    "Сцена вставлена и отправлена в генерацию Google Flow!"
+                    if submitted
+                    else ("Google Flow открыт в Chrome, промпт вставлен!" if filled else "Google Flow открыт (войдите в Google и вставьте промпт).")
+                ),
                 "screenshot_b64": await _page_shot_b64(page),
+            }
+
+        if action == "google_flow_sequence":
+            prompts = [str(p).strip() for p in (params.get("prompts") or []) if str(p).strip()]
+            auto_submit = bool(params.get("auto_submit", True))
+            delay_sec = max(2, int(params.get("delay_sec", 8)))
+            page = None
+            for existing in context.pages:
+                if "labs.google" in (existing.url or ""):
+                    page = existing
+                    break
+            if page is None:
+                page = await context.new_page()
+                await page.goto("https://labs.google/fx/tools/flow", wait_until="domcontentloaded", timeout=30000)
+                await asyncio.sleep(2.5)
+            await page.bring_to_front()
+
+            completed = []
+            last_shot = ""
+            for idx, prompt in enumerate(prompts, start=1):
+                print(f"[FLOW] Сцена {idx}/{len(prompts)} (4 сек)...")
+                box = page.locator('textarea, [contenteditable="true"]').first
+                filled = False
+                submitted = False
+                if await box.count() > 0:
+                    await box.click()
+                    await box.fill("")
+                    await box.fill(prompt)
+                    filled = True
+                    if auto_submit:
+                        await asyncio.sleep(0.5)
+                        submit_btn = page.locator(
+                            'button[type="submit"], button:has-text("Generate"), button:has-text("Create"), button[aria-label*="Generate"], button[aria-label*="Send"], button[aria-label*="Create"]'
+                        ).first
+                        if await submit_btn.count() > 0 and await submit_btn.is_enabled():
+                            await submit_btn.click()
+                            submitted = True
+                        else:
+                            await page.keyboard.press("Enter")
+                            submitted = True
+                last_shot = await _page_shot_b64(page)
+                completed.append({"scene_number": idx, "filled": filled, "submitted": submitted})
+                if idx < len(prompts):
+                    await asyncio.sleep(delay_sec)
+
+            return {
+                "ok": True,
+                "completed_count": len(completed),
+                "scenes": completed,
+                "message": f"Отправлено {len(completed)}/{len(prompts)} сцен по 4 сек по очереди в Google Flow!",
+                "screenshot_b64": last_shot,
             }
 
         if action == "scrape_live":
@@ -265,7 +335,9 @@ async def bridge_loop() -> None:
                 try:
                     async for raw in ws:
                         msg = json.loads(raw)
-                        if msg.get("type") == "job":
+                        if msg.get("type") == "ack":
+                            print(f"[OK] Сервер подтвердил подключение ({msg.get('machine', 'PC')}).")
+                        elif msg.get("type") == "job":
                             jid = msg["job_id"]
                             action = msg["action"]
                             print(f"[JOB] Получена команда с сайта: {action} ({jid})")

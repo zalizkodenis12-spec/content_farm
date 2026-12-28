@@ -111,31 +111,49 @@ class ChromeBridgeHub:
 
 
 def build_connector_zip(server_base_url: str) -> bytes:
-    """Package a 1-click Windows Chrome Bridge ZIP pre-configured for the deployed Render URL."""
+    """Package a 1-click self-installing Windows Chrome Bridge ZIP pre-configured for the deployed Render URL."""
     runner_py = (BASE_DIR / "runner_client" / "mindspace_runner.py").read_text(encoding="utf-8")
     ws_url = server_base_url.rstrip("/").replace("https://", "wss://").replace("http://", "ws://") + "/ws/runner"
     bat_content = (
         "@echo off\r\n"
         "chcp 65001 >nul\r\n"
-        "title MindSpace AI - Chrome Bridge\r\n"
+        "title MindSpaseAi - Chrome Bridge\r\n"
         "cd /d \"%~dp0\"\r\n"
         f"set MINDSPACE_SERVER_WS={ws_url}\r\n"
         f"set MINDSPACE_SERVER_HTTP={server_base_url.rstrip('/')}\r\n"
         "echo ======================================================\r\n"
-        "echo   MindSpace AI - Live Chrome Bridge (Port 9222)\r\n"
+        "echo   MindSpaseAi - Live Chrome Bridge (Port 9222)\r\n"
+        "echo   Расширение в браузер устанавливать НЕ нужно!\r\n"
         "echo ======================================================\r\n"
-        "python -u mindspace_runner.py\r\n"
+        "set PY_CMD=python\r\n"
+        "where python >nul 2>nul || set PY_CMD=py\r\n"
+        "%PY_CMD% --version >nul 2>nul\r\n"
+        "if errorlevel 1 (\r\n"
+        "  echo [ERROR] Python не найден. Установите Python 3.10+ с python.org\r\n"
+        "  pause\r\n"
+        "  exit /b 1\r\n"
+        ")\r\n"
+        "echo [1/2] Проверка пакетов (httpx, websockets, playwright)...\r\n"
+        "%PY_CMD% -c \"import httpx, websockets, playwright\" >nul 2>nul\r\n"
+        "if errorlevel 1 (\r\n"
+        "  echo [INFO] Первый запуск — автоматически устанавливаю пакеты...\r\n"
+        "  %PY_CMD% -m pip install --upgrade --quiet httpx websockets playwright\r\n"
+        ")\r\n"
+        "echo [2/2] Запуск рабочего Chrome (порт 9222) и подключение к сайту...\r\n"
+        "%PY_CMD% -u mindspace_runner.py\r\n"
         "pause\r\n"
     )
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("MindSpace_Chrome_Bridge/mindspace_runner.py", runner_py)
-        zf.writestr("MindSpace_Chrome_Bridge/Запустити_Chrome_Міст.bat", bat_content)
+        zf.writestr("MindSpaseAi_Chrome_Bridge/mindspace_runner.py", runner_py)
+        zf.writestr("MindSpaseAi_Chrome_Bridge/Запустити_Chrome_Міст.bat", bat_content)
         zf.writestr(
-            "MindSpace_Chrome_Bridge/README.txt",
-            f"1. Установите зависимости: pip install httpx websockets playwright\n"
-            f"2. Запустите Запустити_Chrome_Міст.bat\n"
-            f"3. Откроется ваш рабочий Chrome (порт 9222) и подключится к {server_base_url}\n"
-            f"4. Все команды с сайта (скрейпинг TikTok/IG/YT, публикация видео, Google Flow) будут выполняться прямо в этом окне!\n",
+            "MindSpaseAi_Chrome_Bridge/README.txt",
+            f"Расширение в браузер устанавливать НЕ нужно!\n\n"
+            f"1. Распакуйте архив в любую папку на ПК.\n"
+            f"2. Запустите двойным кликом Запустити_Chrome_Міст.bat.\n"
+            f"   (Скрипт сам установит httpx/websockets/playwright, откроет ваш Google Chrome на порту 9222 и подключится к {server_base_url}.)\n"
+            f"3. Войдите один раз в Google (для Flow), TikTok, Instagram или YouTube в открывшемся окне Chrome.\n"
+            f"4. На сайте статус станет зелёным «Подключён» — можно по очереди генерировать 4-секундные сцены в Google Flow, парсить TikTok/IG и заливать видео.\n",
         )
     return buf.getvalue()

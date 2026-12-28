@@ -704,3 +704,90 @@ async def launch_google_flow_prompt(
                 await pw.stop()
             except Exception:
                 pass
+
+
+async def run_google_flow_sequence(
+    db: Database,
+    prompts: list[str],
+    auto_submit: bool = True,
+    delay_sec: int = 8,
+    cdp_url: str = DEFAULT_CDP_URL,
+) -> dict[str, Any]:
+    """Open Google Flow once and submit each 4-second scene prompt strictly in chronological order."""
+    run_id = f"run-flow-seq-{uuid.uuid4().hex[:8]}"
+    pw = browser = None
+    via_cdp = False
+    completed: list[dict[str, Any]] = []
+    last_shot = ""
+    try:
+        pw, browser, context, via_cdp = await _connect_or_launch(cdp_url, headless=False)
+        page = await _get_working_page(context, "labs.google")
+        await page.goto("https://labs.google/fx/tools/flow", wait_until="domcontentloaded", timeout=30000)
+        await _human_delay(2.2, 3.2)
+
+        for idx, raw_prompt in enumerate(prompts, start=1):
+            prompt = raw_prompt.strip()
+            if not prompt:
+                continue
+            box = page.locator('textarea, [contenteditable="true"]').first
+            filled = False
+            submitted = False
+            if await box.count() > 0:
+                await box.click()
+                await box.fill("")
+                await box.fill(prompt)
+                filled = True
+                if auto_submit:
+                    await _human_delay(0.4, 0.8)
+                    submit_btn = page.locator(
+                        'button[type="submit"], button:has-text("Generate"), button:has-text("Create"), button[aria-label*="Generate"], button[aria-label*="Send"], button[aria-label*="Create"]'
+                    ).first
+                    if await submit_btn.count() > 0 and await submit_btn.is_enabled():
+                        await submit_btn.click()
+                        submitted = True
+                    else:
+                        await page.keyboard.press("Enter")
+                        submitted = True
+            last_shot = await _save_shot(page, f"flow_s{idx}")
+            completed.append(
+                {
+                    "scene_number": idx,
+                    "filled": filled,
+                    "submitted": submitted,
+                    "screenshot_url": f"/api/shots/{last_shot}" if last_shot else None,
+                }
+            )
+            db.log(
+                "veo_flow",
+                f"Google Flow · Сцена {idx}/{len(prompts)} (4с): {'отправлена в генерацию' if submitted else ('промпт вставлен' if filled else 'ожидает входа в Google')}.",
+                "success" if filled else "warning",
+                screenshot_file=last_shot,
+            )
+            if idx < len(prompts):
+                await asyncio.sleep(max(2, delay_sec))
+
+        msg = f"Обработано {len(completed)}/{len(prompts)} сцен по 4 сек по очереди в Google Flow."
+        db.record_run(run_id, "google_flow_sequence", "veo", "completed", msg, screenshot_file=last_shot)
+        return {
+            "ok": True,
+            "completed_count": len(completed),
+            "scenes": completed,
+            "screenshot_url": f"/api/shots/{last_shot}" if last_shot else None,
+            "message": msg,
+        }
+    except Exception as exc:
+        err = f"Для запуска Google Flow подключите Chrome-Мост (скачайте .zip и запустите Запустити_Chrome_Міст.bat на ПК). Детали: {exc}"
+        db.log("veo_flow", err, "warning")
+        db.record_run(run_id, "google_flow_sequence", "veo", "error", "Chrome не подключён", error_detail=str(exc))
+        return {"ok": False, "error": err}
+    finally:
+        if browser and not via_cdp:
+            try:
+                await browser.close()
+            except Exception:
+                pass
+        if pw:
+            try:
+                await pw.stop()
+            except Exception:
+                pass

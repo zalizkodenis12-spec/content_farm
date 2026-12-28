@@ -2,13 +2,17 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
+  Film,
   Globe,
+  Layers,
   Loader2,
   Monitor,
   Play,
   RefreshCw,
+  Send,
   Sparkles,
   Terminal,
 } from 'lucide-react';
@@ -20,6 +24,16 @@ import { formatDateShort } from '../utils/format';
 interface BrowserPageProps {
   onReloadOverview: () => void;
   onNotify: (title: string, message?: string, variant?: 'info' | 'success' | 'warning') => void;
+}
+
+interface FlowScene {
+  scene_number: number;
+  start_sec: number;
+  end_sec: number;
+  duration_sec: number;
+  role: string;
+  ru_summary: string;
+  prompt: string;
 }
 
 const QUICK_SITES = [
@@ -35,10 +49,24 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [liveShot, setLiveShot] = usePersistedState<string | null>('browser_last_shot', null);
   const [customUrl, setCustomUrl] = usePersistedState('browser_custom_url', 'https://www.tiktok.com/tiktokstudio/upload');
-  const [flowPrompt, setFlowPrompt] = usePersistedState(
-    'browser_flow_prompt',
-    'Спокойный анимационный стиль, мягкий утренний свет, светло-зелёные тона природы, плавное движение камеры, 9:16 вертикальное видео про снятие тревоги за 20 секунд',
+
+  // 4-Second Sequential Google Flow / Veo Planner
+  const [flowIdea, setFlowIdea] = usePersistedState(
+    'browser_flow_idea_v5',
+    'Дыхание 4-7-8 для мгновенного снятия тревоги: от внутреннего зажима к глубокому спокойствию в утреннем лесу',
   );
+  const [flowDuration, setFlowDuration] = usePersistedState<number>('browser_flow_dur_v5', 20);
+  const [flowStyle, setFlowStyle] = usePersistedState<'cinematic_nature' | 'pixar_3d' | 'minimal_studio' | 'ethereal_zen'>(
+    'browser_flow_style_v5',
+    'cinematic_nature',
+  );
+  const [flowDelay, setFlowDelay] = usePersistedState<number>('browser_flow_delay_v5', 10);
+  const [flowScenes, setFlowScenes] = usePersistedState<FlowScene[]>('browser_flow_scenes_v5', []);
+  const [activeSceneIdx, setActiveSceneIdx] = useState<number | null>(null);
+
+  const isLocalHost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
 
   const loadStatus = useCallback(async () => {
     try {
@@ -64,7 +92,7 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
       if (res.ok) {
         onNotify(
           'Рабочий Chrome открыт (порт 9222)!',
-          'Войдите один раз в TikTok / Instagram / YouTube в этом окне — агент будет работать прямо в нём.',
+          'Войдите один раз в Google / TikTok / Instagram / YouTube — агент будет работать прямо в этом окне.',
           'success',
         );
         window.setTimeout(() => {
@@ -72,7 +100,7 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
           onReloadOverview();
         }, 1800);
       } else {
-        onNotify('Не удалось открыть локальный Chrome', res.error || 'Скачайте Chrome-мост ниже.', 'warning');
+        onNotify('Запустите Chrome-Мост на ПК', res.error || 'Скачайте Chrome-Мост (.zip) и запустите Запустити_Chrome_Міст.bat', 'warning');
       }
     } catch (e) {
       onNotify('Ошибка запуска Chrome', e instanceof Error ? e.message : '', 'warning');
@@ -88,12 +116,12 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
       if (res.ok) {
         if (res.screenshot_url) setLiveShot(`${res.screenshot_url}?t=${Date.now()}`);
         await loadStatus();
-        onNotify('Страница открыта в живом Chrome', res.title || url, 'success');
+        onNotify('Страница открыта в Chrome', res.title || url, 'success');
       } else {
-        onNotify('Ошибка перехода', res.error || '', 'warning');
+        onNotify('Chrome-Мост не подключён', res.error || '', 'warning');
       }
     } catch (e) {
-      onNotify('Ошибка Playwright', e instanceof Error ? e.message : '', 'warning');
+      onNotify('Ошибка перехода', e instanceof Error ? e.message : '', 'warning');
     } finally {
       setBusyAction(null);
     }
@@ -107,7 +135,7 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
         setLiveShot(`${res.screenshot_url}?t=${Date.now()}`);
         onNotify('Снимок экрана обновлён', res.title || res.url, 'success');
       } else {
-        onNotify('Снимок недоступен', res.error || 'Сначала подключите Chrome (9222) или Chrome-Мост', 'warning');
+        onNotify('Снимок недоступен', res.error || 'Сначала запустите Запустити_Chrome_Міст.bat на ПК', 'warning');
       }
     } catch (e) {
       onNotify('Ошибка снимка', e instanceof Error ? e.message : '', 'warning');
@@ -116,19 +144,94 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
     }
   };
 
-  const handleGoogleFlow = async () => {
-    setBusyAction('flow');
+  const handlePlanFlowScenes = async () => {
+    if (!flowIdea.trim()) {
+      onNotify('Опишите идею ролика', 'Введите тему или сценарий, чтобы разбить видео на 4-секундные сцены.', 'warning');
+      return;
+    }
+    setBusyAction('plan');
     try {
-      const res = await api.launchGoogleFlow(flowPrompt, '9:16');
+      const res = await api.planGoogleFlow({
+        idea: flowIdea.trim(),
+        topic: flowIdea.trim().split(' ').slice(0, 4).join(' '),
+        total_duration_sec: flowDuration,
+        clip_duration_sec: 4,
+        visual_style: flowStyle,
+      });
+      setFlowScenes(res.scenes);
+      onNotify(
+        `Готово: ${res.clip_count} сцен по ${res.clip_duration_sec} сек`,
+        `Итого ${res.total_duration_sec}с. Каждый промпт детализирован для Google Flow / Veo (9:16).`,
+        'success',
+      );
+    } catch (e) {
+      onNotify('Ошибка раскадровки', e instanceof Error ? e.message : '', 'warning');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleUpdateScenePrompt = (sceneNumber: number, nextPrompt: string) => {
+    setFlowScenes((prev) =>
+      prev.map((s) => (s.scene_number === sceneNumber ? { ...s, prompt: nextPrompt } : s)),
+    );
+  };
+
+  const handleCopyPrompt = async (prompt: string, sceneNumber: number) => {
+    try {
+      await navigator.clipboard.writeText(prompt);
+      onNotify(`Промпт сцены #${sceneNumber} скопирован`, 'Можно сразу вставлять в Google Flow.', 'success');
+    } catch {
+      onNotify('Выделите и скопируйте текст вручную', '', 'info');
+    }
+  };
+
+  const handleSendSingleScene = async (scene: FlowScene) => {
+    setBusyAction(`scene-${scene.scene_number}`);
+    setActiveSceneIdx(scene.scene_number);
+    try {
+      const res = await api.launchGoogleFlow(scene.prompt, '9:16');
       if (res.ok) {
         if (res.screenshot_url) setLiveShot(`${res.screenshot_url}?t=${Date.now()}`);
         await loadStatus();
-        onNotify('Google Flow открыт в Chrome', res.message, 'success');
+        onNotify(`Сцена #${scene.scene_number} (${scene.start_sec}–${scene.end_sec}с) отправлена в Flow`, res.message, 'success');
       } else {
-        onNotify('Ошибка Google Flow', res.error || 'Сначала подключите Chrome (9222) или Chrome-Мост', 'warning');
+        onNotify('Chrome-Мост не подключён', res.error || '', 'warning');
       }
     } catch (e) {
-      onNotify('Ошибка Google Flow', e instanceof Error ? e.message : '', 'warning');
+      onNotify('Ошибка отправки сцены', e instanceof Error ? e.message : '', 'warning');
+    } finally {
+      setBusyAction(null);
+      setActiveSceneIdx(null);
+    }
+  };
+
+  const handleRunSequenceInChrome = async () => {
+    if (flowScenes.length === 0) {
+      onNotify('Сначала разбейте ролик на сцены по 4с', '', 'warning');
+      return;
+    }
+    setBusyAction('sequence');
+    onNotify(
+      `Запущена поочерёдная генерация (${flowScenes.length} × 4с)`,
+      `Агент отправит каждую сцену по очереди в Google Flow с паузой ${flowDelay}с.`,
+      'info',
+    );
+    try {
+      const res = await api.runGoogleFlowSequence({
+        prompts: flowScenes.map((s) => s.prompt),
+        auto_submit: true,
+        delay_sec: flowDelay,
+      });
+      if (res.ok) {
+        if (res.screenshot_url) setLiveShot(`${res.screenshot_url}?t=${Date.now()}`);
+        await loadStatus();
+        onNotify('Поочерёдная генерация завершена!', res.message || `Отправлено ${res.completed_count} сцен по 4с.`, 'success');
+      } else {
+        onNotify('Chrome-Мост не подключён', res.error || '', 'warning');
+      }
+    } catch (e) {
+      onNotify('Ошибка последовательности', e instanceof Error ? e.message : '', 'warning');
     } finally {
       setBusyAction(null);
     }
@@ -146,13 +249,13 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
           <div className="space-y-1">
             <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#17874C]">
               <Globe className="w-3.5 h-3.5" />
-              <span>Playwright LIVE · Реальное управление в одном окне Chrome</span>
+              <span>Живой Chrome · Управление в одном окне без расширений</span>
             </div>
             <h1 className="font-display text-lg sm:text-2xl font-extrabold text-[#0F3B24]">
-              Живой браузер агента (Chrome CDP · порт 9222)
+              Браузер LIVE и Chrome-Мост (порт 9222)
             </h1>
             <p className="text-xs sm:text-sm text-[#4B7A60] max-w-2xl">
-              Вы видите каждое действие агента прямо в открытом окне Chrome: скрейпинг конкурентов, заливку видео, выбор хештегов и генерацию клипов в Google Flow. Все ошибки и скриншоты сохраняются автоматически.
+              Агент управляет вашим реальным Google Chrome: поочерёдно генерирует 4-секундные клипы в Google Flow, парсит TikTok/Instagram и заливает видео с вашими сессиями.
             </p>
           </div>
 
@@ -171,22 +274,56 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
               />
               {status?.connected
                 ? `Подключён (${status.local_cdp.browser || status.remote_runner.machine_name})`
-                : 'Chrome не подключён'}
+                : 'Chrome-Мост не подключён'}
             </span>
           </div>
         </div>
 
-        {/* Perfectly Aligned Action Buttons Grid (Desktop Row / Mobile Stack) */}
+        {/* Clear 3-Step Guide when Chrome-Bridge is not connected */}
+        {!status?.connected && (
+          <div className="rounded-2xl bg-[#F4FBF6] border border-[#C2EED5] p-4 space-y-2">
+            <div className="text-xs font-extrabold text-[#0F3B24]">
+              Расширение в браузер устанавливать НЕ нужно — подключение за 30 секунд:
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs text-[#3A6A50]">
+              <div className="rounded-xl bg-white border border-[#DCF2E4] p-3">
+                <span className="font-extrabold text-[#157E46]">1. Скачайте Chrome-Мост (.zip)</span>
+                <p className="mt-1">Нажмите кнопку ниже и распакуйте архив в любую папку на вашем Windows ПК.</p>
+              </div>
+              <div className="rounded-xl bg-white border border-[#DCF2E4] p-3">
+                <span className="font-extrabold text-[#157E46]">2. Запустите Запустити_Chrome_Міст.bat</span>
+                <p className="mt-1">Скрипт сам установит нужные пакеты, откроет ваш Google Chrome (порт 9222) и подключится к этому сайту.</p>
+              </div>
+              <div className="rounded-xl bg-white border border-[#DCF2E4] p-3">
+                <span className="font-extrabold text-[#157E46]">3. Статус станет зелёным «Подключён»</span>
+                <p className="mt-1">После этого сайт сможет напрямую управлять вашим Chrome: Google Flow по 4с, TikTok/IG и заливка видео.</p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Action Buttons Row */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-          <button
-            type="button"
-            disabled={busyAction !== null}
-            onClick={handleLaunchChrome}
-            className="gk-btn gk-btn-primary w-full"
+          <a
+            href="/api/browser/connector.zip"
+            download="MindSpaseAi_Chrome_Bridge.zip"
+            className={`gk-btn w-full ${!isLocalHost ? 'gk-btn-primary' : 'gk-btn-tint'}`}
           >
-            {busyAction === 'launch' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Monitor className="w-4 h-4" />}
-            <span>Открыть Chrome (9222)</span>
-          </button>
+            <Download className="w-4 h-4" />
+            <span>Chrome-Мост (.zip для ПК)</span>
+          </a>
+
+          {isLocalHost && (
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={handleLaunchChrome}
+              className="gk-btn gk-btn-primary w-full"
+            >
+              {busyAction === 'launch' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Monitor className="w-4 h-4" />}
+              <span>Открыть Chrome (9222)</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -207,20 +344,23 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
             <span>Обновить статус</span>
           </button>
 
-          <a
-            href="/api/browser/connector.zip"
-            download="MindSpace_Chrome_Bridge.zip"
-            className="gk-btn gk-btn-tint w-full"
-          >
-            <Download className="w-4 h-4 text-[#17874C]" />
-            <span>Chrome-Мост (.zip для Render)</span>
-          </a>
+          {!isLocalHost && (
+            <a
+              href="https://labs.google/fx/tools/flow"
+              target="_blank"
+              rel="noreferrer"
+              className="gk-btn gk-btn-white w-full"
+            >
+              <ExternalLink className="w-4 h-4 text-[#22A861]" />
+              <span>Открыть Google Flow</span>
+            </a>
+          )}
         </div>
 
         {/* Quick Platform Launchers */}
         <div className="pt-2 border-t border-[#E6F5EC] space-y-2.5">
           <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#4E7E64]">
-            Быстрый переход в живом Chrome (откроется вкладка в вашем окне)
+            Быстрый переход в подключённом Chrome
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
             {QUICK_SITES.map((site) => (
@@ -257,37 +397,191 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
         </div>
       </section>
 
-      {/* Google Flow / Veo Live Bridge + Live Screenshot Preview */}
+      {/* 4-SECOND SEQUENTIAL GOOGLE FLOW / VEO PLANNER + LIVE MIRROR */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-6 gk-card p-5 space-y-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-base font-extrabold text-[#0F3B24] flex items-center gap-2">
-              <Sparkles className="w-4.5 h-4.5 text-[#27AE67]" />
-              <span>Google Flow / Veo (Генерация клипов в Chrome)</span>
+        <div className="lg:col-span-7 gk-card p-5 space-y-4">
+          <div>
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#17874C]">
+              <Layers className="w-3.5 h-3.5" />
+              <span>Google Flow / Veo · Поочерёдная нарезка по 4 секунды (Shorts 9:16)</span>
+            </div>
+            <h2 className="font-display text-base sm:text-lg font-extrabold text-[#0F3B24] mt-0.5">
+              Авто-раскадровка ролика на отрывки по 4 сек с детальными промптами
             </h2>
+            <p className="text-xs text-[#4B7A60] mt-0.5">
+              Укажите идею и общую длину короткого видео (12–28с). Агент сам разобьёт ролик на последовательные 4-секундные сцены с единым стилем и детальными промптами для Google Flow — а затем может отправлять их по очереди в Chrome.
+            </p>
           </div>
-          <p className="text-xs text-[#4B7A60] leading-relaxed">
-            Агент откроет <strong>labs.google/fx/tools/flow</strong> прямо в вашем Chrome, вставит готовый кинематографичный 9:16 промпт, а скачанные отрезки вы сможете склеить с озвучкой и субтитрами во вкладке «Студия».
-          </p>
-          <textarea
-            rows={4}
-            value={flowPrompt}
-            onChange={(e) => setFlowPrompt(e.target.value)}
-            className="gk-textarea"
-            placeholder="Опишите сцену для Google Flow / Veo..."
-          />
-          <button
-            type="button"
-            disabled={busyAction !== null}
-            onClick={handleGoogleFlow}
-            className="gk-btn gk-btn-primary w-full"
-          >
-            {busyAction === 'flow' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-            <span>Открыть Google Flow и вставить промпт в Chrome</span>
-          </button>
 
-          {/* Open Chrome Tabs */}
-          <div className="pt-3 border-t border-[#E6F5EC] space-y-2">
+          <textarea
+            rows={3}
+            value={flowIdea}
+            onChange={(e) => setFlowIdea(e.target.value)}
+            className="gk-textarea"
+            placeholder="Опишите тему или сюжет вашего короткого видео (до 30 секунд)..."
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <label className="block space-y-1">
+              <span className="text-[11px] font-extrabold text-[#2A5D41]">Длина ролика (отрывки по 4с)</span>
+              <select
+                value={flowDuration}
+                onChange={(e) => setFlowDuration(Number(e.target.value))}
+                className="gk-select"
+              >
+                <option value={12}>12 сек → 3 сцены × 4с</option>
+                <option value={16}>16 сек → 4 сцены × 4с</option>
+                <option value={20}>20 сек → 5 сцен × 4с</option>
+                <option value={24}>24 сек → 6 сцен × 4с</option>
+                <option value={28}>28 сек → 7 сцен × 4с</option>
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[11px] font-extrabold text-[#2A5D41]">Визуальный стиль Flow</span>
+              <select
+                value={flowStyle}
+                onChange={(e) =>
+                  setFlowStyle(e.target.value as 'cinematic_nature' | 'pixar_3d' | 'minimal_studio' | 'ethereal_zen')
+                }
+                className="gk-select"
+              >
+                <option value="cinematic_nature">Природа и свет (Кино)</option>
+                <option value="pixar_3d">3D-мультфильм (Pixar)</option>
+                <option value="minimal_studio">Минимализм (Интерьер)</option>
+                <option value="ethereal_zen">Духовная атмосфера</option>
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[11px] font-extrabold text-[#2A5D41]">Пауза между сценами</span>
+              <select
+                value={flowDelay}
+                onChange={(e) => setFlowDelay(Number(e.target.value))}
+                className="gk-select"
+              >
+                <option value={6}>6 сек (быстрая очередь)</option>
+                <option value={10}>10 сек (рекомендуется)</option>
+                <option value={18}>18 сек (спокойно)</option>
+                <option value={30}>30 сек (ждать рендер)</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={handlePlanFlowScenes}
+              className="gk-btn gk-btn-primary w-full"
+            >
+              {busyAction === 'plan' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+              <span>Разбить на сцены по 4с</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busyAction !== null || flowScenes.length === 0}
+              onClick={handleRunSequenceInChrome}
+              className="gk-btn gk-btn-tint w-full"
+            >
+              {busyAction === 'sequence' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Film className="w-4 h-4" />}
+              <span>
+                {busyAction === 'sequence'
+                  ? 'Отправляю по очереди...'
+                  : `Запустить все ${flowScenes.length || Math.round(flowDuration / 4)} сцен по очереди`}
+              </span>
+            </button>
+          </div>
+
+          {/* Generated Sequential 4-Second Scene Cards */}
+          {flowScenes.length > 0 && (
+            <div className="space-y-2.5 pt-2 border-t border-[#E6F5EC]">
+              <div className="flex items-center justify-between text-xs font-extrabold text-[#136B3D]">
+                <span>Последовательность отрывков ({flowScenes.length} × 4 сек = {flowScenes.length * 4}с)</span>
+                <span className="text-[11px] font-semibold text-[#5A856D]">Все промпты можно редактировать</span>
+              </div>
+              <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-1">
+                {flowScenes.map((scene) => (
+                  <div
+                    key={scene.scene_number}
+                    className={`rounded-2xl p-3.5 border space-y-2 transition-all ${
+                      activeSceneIdx === scene.scene_number
+                        ? 'bg-[#E8F9EF] border-[#32C374]'
+                        : 'bg-[#F5FCF7] border-[#D4EFE0]'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="h-6 px-2.5 rounded-lg bg-[#34C77B] text-white text-[11px] font-extrabold inline-flex items-center shrink-0 tabular-nums">
+                          #{scene.scene_number} · {scene.start_sec}–{scene.end_sec}с
+                        </span>
+                        <span className="text-xs font-extrabold text-[#0F3B24] truncate">{scene.role}</span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleCopyPrompt(scene.prompt, scene.scene_number)}
+                          className="gk-btn gk-btn-sm gk-btn-white"
+                        >
+                          <Copy className="w-3.5 h-3.5 text-[#22A861]" />
+                          <span>Копировать</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyAction !== null}
+                          onClick={() => handleSendSingleScene(scene)}
+                          className="gk-btn gk-btn-sm gk-btn-tint"
+                        >
+                          {busyAction === `scene-${scene.scene_number}` ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Send className="w-3.5 h-3.5" />
+                          )}
+                          <span>В Flow</span>
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-[11.5px] font-semibold text-[#3A6A50]">{scene.ru_summary}</p>
+                    <textarea
+                      rows={3}
+                      value={scene.prompt}
+                      onChange={(e) => handleUpdateScenePrompt(scene.scene_number, e.target.value)}
+                      className="gk-textarea bg-white text-[11.5px] leading-relaxed"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Live Screenshot Mirror + Open Tabs */}
+        <div className="lg:col-span-5 space-y-4">
+          <div className="gk-card p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-base font-extrabold text-[#0F3B24]">
+                Зеркало экрана Chrome LIVE
+              </h2>
+              <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-[#E8F9EF] text-[#136B3D] border border-[#B8EED0]">
+                Реальные скриншоты
+              </span>
+            </div>
+            <div className="aspect-video w-full rounded-2xl bg-[#F3FBF6] border border-[#D4EFE0] overflow-hidden flex items-center justify-center">
+              {liveShot ? (
+                <img src={liveShot} alt="Live Chrome Screenshot" className="w-full h-full object-contain" />
+              ) : (
+                <div className="p-6 text-center space-y-2">
+                  <Camera className="w-8 h-8 text-[#7ADFA7] mx-auto" />
+                  <p className="text-xs font-semibold text-[#4B7A60]">
+                    После подключения Chrome-Моста здесь появятся живые скриншоты вашего Chrome при генерации сцен Flow и публикации.
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="gk-card p-5 space-y-2.5">
             <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#4E7E64]">
               Открытые вкладки Chrome ({tabs.length})
             </div>
@@ -295,10 +589,10 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
               <p className="text-xs text-[#5A856D]">Проверка вкладок...</p>
             ) : tabs.length === 0 ? (
               <p className="text-xs text-[#5A856D]">
-                Вкладки появятся после нажатия «Открыть Chrome (9222)» или запуска «Запустити_Chrome_Міст.bat».
+                Запустите «Запустити_Chrome_Міст.bat» на ПК — открытые вкладки вашего Chrome появятся здесь автоматически.
               </p>
             ) : (
-              <div className="space-y-1.5 max-h-44 overflow-y-auto">
+              <div className="space-y-1.5 max-h-52 overflow-y-auto">
                 {tabs.map((t, i) => (
                   <div
                     key={`${t.url}-${i}`}
@@ -312,73 +606,53 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
             )}
           </div>
         </div>
-
-        {/* Live Screenshot Mirror */}
-        <div className="lg:col-span-6 gk-card p-5 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-base font-extrabold text-[#0F3B24]">
-              Зеркало экрана Playwright LIVE
-            </h2>
-            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-[#E8F9EF] text-[#136B3D] border border-[#B8EED0]">
-              Реальные скриншоты
-            </span>
-          </div>
-          <div className="aspect-video w-full rounded-2xl bg-[#F3FBF6] border border-[#D4EFE0] overflow-hidden flex items-center justify-center">
-            {liveShot ? (
-              <img src={liveShot} alt="Live Chrome Screenshot" className="w-full h-full object-contain" />
-            ) : (
-              <div className="p-6 text-center space-y-2">
-                <Camera className="w-8 h-8 text-[#7ADFA7] mx-auto" />
-                <p className="text-xs font-semibold text-[#4B7A60]">
-                  Здесь отображается живой снимок экрана из вашего Chrome при скрейпинге, публикации и ошибках.
-                </p>
-              </div>
-            )}
-          </div>
-        </div>
       </section>
 
-      {/* Runs & Error Logs with Screenshots */}
+      {/* Logs */}
       <section className="gk-card p-5 space-y-3.5">
         <div className="flex items-center justify-between gap-2">
           <h2 className="font-display text-base font-extrabold text-[#0F3B24] flex items-center gap-2">
             <Terminal className="w-4.5 h-4.5 text-[#27AE67]" />
-            <span>Логи выполнения и диагностика ошибок Playwright</span>
+            <span>Журнал действий агента</span>
           </h2>
           <span className="text-xs font-bold text-[#4E7E64] tabular-nums">
             {status?.logs?.length ?? 0} записей
           </span>
         </div>
 
-        <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-          {(status?.logs || []).map((log) => (
-            <div
-              key={log.id}
-              className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl bg-[#F5FCF7] border border-[#DCF2E4]"
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <CheckCircle2 className="w-4 h-4 text-[#27AE67] shrink-0" />
-                <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-white border border-[#B8EED0] text-[#136B3D] shrink-0">
-                  {log.stage}
-                </span>
-                <span className="text-xs font-semibold text-[#0F3B24] break-words">{log.message}</span>
+        <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+          {(status?.logs || []).length === 0 ? (
+            <p className="text-xs text-[#5A856D]">Записей пока нет.</p>
+          ) : (
+            (status?.logs || []).map((log) => (
+              <div
+                key={log.id}
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl bg-[#F5FCF7] border border-[#DCF2E4]"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <CheckCircle2 className="w-4 h-4 text-[#27AE67] shrink-0" />
+                  <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-white border border-[#B8EED0] text-[#136B3D] shrink-0">
+                    {log.stage}
+                  </span>
+                  <span className="text-xs font-semibold text-[#0F3B24] break-words">{log.message}</span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {log.screenshot_url && (
+                    <button
+                      type="button"
+                      onClick={() => setLiveShot(`${log.screenshot_url}?t=${Date.now()}`)}
+                      className="gk-btn gk-btn-sm gk-btn-tint"
+                    >
+                      Скриншот
+                    </button>
+                  )}
+                  <span className="text-[10.5px] font-semibold text-[#66917A] tabular-nums">
+                    {formatDateShort(log.created_at)}
+                  </span>
+                </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {log.screenshot_url && (
-                  <button
-                    type="button"
-                    onClick={() => setLiveShot(`${log.screenshot_url}?t=${Date.now()}`)}
-                    className="gk-btn gk-btn-sm gk-btn-tint"
-                  >
-                    Скриншот
-                  </button>
-                )}
-                <span className="text-[10.5px] font-semibold text-[#66917A] tabular-nums">
-                  {formatDateShort(log.created_at)}
-                </span>
-              </div>
-            </div>
-          ))}
+            ))
+          )}
         </div>
       </section>
     </div>

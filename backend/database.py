@@ -253,6 +253,19 @@ class Database:
                    OR message LIKE '%презентация и Excel%'
                 """
             )
+            # Remove any previously scraped long videos (>60s) or legacy non-Shorts RSS rows — Shorts-only focus!
+            conn.execute(
+                "DELETE FROM competitor_posts WHERE duration_sec > 60 OR format = 'YouTube RSS (база автора)'"
+            )
+            conn.execute(
+                "DELETE FROM competitor_authors WHERE id NOT IN (SELECT DISTINCT author_id FROM competitor_posts)"
+            )
+            # Decode any legacy percent-encoded Cyrillic handles (%D0%...)
+            from urllib.parse import unquote
+            enc_rows = conn.execute(r"SELECT id, handle FROM competitor_authors WHERE handle LIKE '%\%%' ESCAPE '\'").fetchall()
+            for r in enc_rows:
+                dec = unquote(str(r["handle"]))[:27]
+                conn.execute("UPDATE competitor_authors SET handle = ? WHERE id = ?", (dec, r["id"]))
 
     def _ensure_settings(self) -> None:
         now = utc_now_iso()

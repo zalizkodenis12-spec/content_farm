@@ -17,6 +17,7 @@ from .automation.playwright_agent import (
     launch_google_flow_prompt,
     open_url_and_capture,
     parse_human_count,
+    run_google_flow_sequence,
     scrape_competitors_live,
 )
 from .automation.runner_hub import ChromeBridgeHub, build_connector_zip
@@ -30,7 +31,9 @@ from .models import (
     CompetitorAuthorCreate,
     CompetitorPostCreate,
     CreateCustomVideoRequest,
+    FlowPlanRequest,
     FlowPromptRequest,
+    FlowSequenceRequest,
     GenerateVideosRequest,
     ImportUrlRequest,
     LiveScrapeRequest,
@@ -44,6 +47,7 @@ from .models import (
 from .services.analytics import compute_metrics_summary, export_markdown_report
 from .services.analyzer import analyze_competitors
 from .services.collector import recompute_author_outliers
+from .services.flow_planner import VISUAL_STYLES, generate_flow_scenes
 from .services.live_scraper import import_real_url_via_oembed, scrape_youtube_live_http
 from .services.publisher import (
     publish_videos_async,
@@ -316,6 +320,12 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 db.log("browser", f"Открыта страница в Chrome ПК: {res.get('url', payload.url)}", "success", screenshot_file=res.get("screenshot_file", ""))
             return res
         settings = db.get_settings()
+        cdp_status = await check_cdp_status(str(settings.get("cdp_url") or DEFAULT_CDP_URL))
+        if not cdp_status.get("connected"):
+            return {
+                "ok": False,
+                "error": "Chrome-Мост не подключён. Скачайте Chrome-Мост (.zip) выше и запустите Запустити_Chrome_Міст.bat на вашем ПК (расширение в браузер не нужно).",
+            }
         return await open_url_and_capture(db, payload.url, cdp_url=str(settings.get("cdp_url") or DEFAULT_CDP_URL))
 
     @app.post("/api/browser/screenshot")
@@ -323,19 +333,83 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         if bridge_hub.is_connected():
             return await bridge_hub.dispatch_job("screenshot", {}, timeout=25.0)
         settings = db.get_settings()
+        cdp_status = await check_cdp_status(str(settings.get("cdp_url") or DEFAULT_CDP_URL))
+        if not cdp_status.get("connected"):
+            return {
+                "ok": False,
+                "error": "Chrome-Мост не подключён. Запустите Запустити_Chrome_Міст.bat на вашем ПК.",
+            }
         return await capture_active_tab_screenshot(db, cdp_url=str(settings.get("cdp_url") or DEFAULT_CDP_URL))
+
+    @app.post("/api/flow/plan")
+    def plan_google_flow_scenes(payload: FlowPlanRequest) -> dict[str, Any]:
+        """Split a short video into sequential 4-second clips with detailed Google Flow / Veo prompts."""
+        settings = db.get_settings()
+        plan = generate_flow_scenes(
+            idea=payload.idea,
+            topic=payload.topic,
+            total_duration_sec=payload.total_duration_sec,
+            clip_duration_sec=payload.clip_duration_sec,
+            visual_style=payload.visual_style,
+            settings=settings,
+        )
+        db.log(
+            "veo_flow",
+            f"Создана раскадровка Google Flow: {plan['clip_count']} сцен по {plan['clip_duration_sec']}с (итого {plan['total_duration_sec']}с).",
+            "success",
+        )
+        return {**plan, "available_styles": [{"id": k, "label": v["label"]} for k, v in VISUAL_STYLES.items()]}
+
+    @app.post("/api/browser/google-flow-sequence")
+    async def browser_google_flow_sequence(payload: FlowSequenceRequest) -> dict[str, Any]:
+        """Execute sequential 4-second Google Flow prompts one by one in connected Chrome."""
+        total_timeout = max(60.0, len(payload.prompts) * (payload.delay_sec + 12.0))
+        if bridge_hub.is_connected():
+            res = await bridge_hub.dispatch_job(
+                "google_flow_sequence",
+                {"prompts": payload.prompts, "auto_submit": payload.auto_submit, "delay_sec": payload.delay_sec},
+                timeout=total_timeout,
+            )
+            if res.get("ok"):
+                db.log(
+                    "veo_flow",
+                    res.get("message", f"Отправлено {len(payload.prompts)} сцен по 4с в Google Flow (Chrome ПК)"),
+                    "success",
+                    screenshot_file=res.get("screenshot_file", ""),
+                )
+            return res
+        settings = db.get_settings()
+        cdp_status = await check_cdp_status(str(settings.get("cdp_url") or DEFAULT_CDP_URL))
+        if not cdp_status.get("connected"):
+            return {
+                "ok": False,
+                "error": "Chrome-Мост не подключён. Скачайте Chrome-Мост (.zip) выше и запустите Запустити_Chrome_Міст.bat на вашем ПК (расширение в браузер не нужно) — либо скопируйте готовые 4-секундные промпты вручную.",
+            }
+        return await run_google_flow_sequence(
+            db,
+            prompts=payload.prompts,
+            auto_submit=payload.auto_submit,
+            delay_sec=payload.delay_sec,
+            cdp_url=str(settings.get("cdp_url") or DEFAULT_CDP_URL),
+        )
 
     @app.post("/api/browser/google-flow")
     async def browser_google_flow(payload: FlowPromptRequest) -> dict[str, Any]:
-        full_prompt = f"[{payload.aspect_ratio} vertical cinematic short] {payload.prompt}"
+        full_prompt = payload.prompt.strip()
         if bridge_hub.is_connected():
-            res = await bridge_hub.dispatch_job("google_flow", {"prompt": full_prompt}, timeout=45.0)
+            res = await bridge_hub.dispatch_job("google_flow", {"prompt": full_prompt, "auto_submit": True}, timeout=45.0)
             if res.get("ok"):
                 db.log("veo_flow", res.get("message", "Google Flow открыт в Chrome ПК"), "success", screenshot_file=res.get("screenshot_file", ""))
             return res
         settings = db.get_settings()
+        cdp_status = await check_cdp_status(str(settings.get("cdp_url") or DEFAULT_CDP_URL))
+        if not cdp_status.get("connected"):
+            return {
+                "ok": False,
+                "error": "Chrome-Мост не подключён. Скачайте Chrome-Мост (.zip) и запустите Запустити_Chrome_Міст.bat на вашем ПК — расширение в браузер устанавливать не нужно.",
+            }
         return await launch_google_flow_prompt(
-            db, prompt=payload.prompt, aspect_ratio=payload.aspect_ratio,
+            db, prompt=full_prompt, aspect_ratio=payload.aspect_ratio,
             cdp_url=str(settings.get("cdp_url") or DEFAULT_CDP_URL),
         )
 

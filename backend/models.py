@@ -199,6 +199,20 @@ class FlowPromptRequest(BaseModel):
     aspect_ratio: str = "9:16"
 
 
+class FlowPlanRequest(BaseModel):
+    idea: str = Field(..., min_length=3)
+    topic: str = "Психология и спокойствие"
+    total_duration_sec: int = Field(default=20, ge=8, le=40)
+    clip_duration_sec: int = Field(default=4, ge=3, le=8)
+    visual_style: Literal["cinematic_nature", "pixar_3d", "minimal_studio", "ethereal_zen"] = "cinematic_nature"
+
+
+class FlowSequenceRequest(BaseModel):
+    prompts: list[str] = Field(..., min_length=1, max_length=10)
+    auto_submit: bool = True
+    delay_sec: int = Field(default=8, ge=2, le=45)
+
+
 class SettingsUpdateRequest(BaseModel):
     niche: Optional[str] = None
     dry_run: Optional[bool] = None

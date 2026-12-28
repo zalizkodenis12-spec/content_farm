@@ -136,7 +136,7 @@ export const CompetitorsPage: React.FC<CompetitorsPageProps> = ({
               <span>Живой парсер конкурентов и аутлайеров</span>
             </h1>
             <p className="text-xs text-[#4B7A60] mt-0.5">
-              YouTube парсится сразу в облаке и на ПК (100% реальные видео и RSS-каналы). TikTok и Instagram — через Chrome-Мост на ПК.
+              Ищем только короткие Shorts (до 60 сек, ориентир 20–30 сек) — без длинных часовых видео. YouTube работает сразу, TikTok и Instagram — через Chrome-Мост.
             </p>
           </div>
           {(analysis?.total_posts ?? 0) > 0 && (
@@ -240,15 +240,15 @@ export const CompetitorsPage: React.FC<CompetitorsPageProps> = ({
             </div>
             <div className="space-y-2">
               {analysis.top_hooks.map((h, idx) => (
-                <div key={`${h.pattern}-${idx}`} className="rounded-2xl bg-[#F4FBF6] border border-[#DCF2E4] p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-extrabold text-[#0F3B24]">{h.pattern}</span>
-                    <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-white border border-[#9AE6BC] text-[#136B3D] tabular-nums">
+                <div key={`${h.pattern}-${idx}`} className="rounded-2xl bg-[#F4FBF6] border border-[#DCF2E4] p-3 overflow-hidden">
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span className="text-xs font-extrabold text-[#0F3B24] truncate min-w-0 flex-1">{h.pattern}</span>
+                    <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-white border border-[#9AE6BC] text-[#136B3D] tabular-nums shrink-0">
                       {h.avg_lift}
                     </span>
                   </div>
-                  <p className="text-xs font-semibold text-[#1B9955] mt-1">«{h.example}»</p>
-                  <p className="text-[11px] text-[#4B7A60] mt-0.5">{h.recommendation}</p>
+                  <p className="text-xs font-semibold text-[#1B9955] mt-1 break-words">«{h.example}»</p>
+                  <p className="text-[11px] text-[#4B7A60] mt-0.5 break-words">{h.recommendation}</p>
                 </div>
               ))}
             </div>

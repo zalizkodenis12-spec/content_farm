@@ -149,8 +149,14 @@ def test_real_live_youtube_http_scraper_oembed_and_clear(client: TestClient):
 
     first_post = cdata["posts"][0]
     assert first_post["platform"] == "youtube"
-    assert first_post["url"].startswith("https://www.youtube.com/")
+    assert first_post["url"].startswith("https://www.youtube.com/shorts/")
     assert first_post["views"] > 0
+    # STRICTLY SHORTS ONLY (<= 60s) and ZERO raw percent-encoded Cyrillic handles!
+    for p in cdata["posts"]:
+        assert p["duration_sec"] <= 60, f"Long video leaked into Shorts scraper: {p['title']} ({p['duration_sec']}s)"
+        assert "%D0" not in p["author_handle"] and "%d0" not in p["author_handle"] and "%" not in p["author_handle"], (
+            f"Raw percent-encoded handle leaked: {p['author_handle']}"
+        )
 
     # Verify the scraped YouTube video URL actually resolves live (HTTP 200)
     with httpx.Client(timeout=10.0, follow_redirects=True) as hc:
@@ -370,13 +376,43 @@ def test_real_publish_zero_fake_views_metrics_and_exports(client: TestClient):
     assert js.status_code == 200 and js.json()["metrics"]["total_views"] == 17500
 
 
+def test_google_flow_4sec_sequential_scene_planner(client: TestClient):
+    """Test 4-second sequential Google Flow / Veo storyboard splitter."""
+    r = client.post(
+        "/api/flow/plan",
+        json={
+            "idea": "Дыхание 4-7-8 от тревоги: от напряжения к утренней тишине.",
+            "topic": "Тревожность",
+            "total_duration_sec": 20,
+            "clip_duration_sec": 4,
+            "visual_style": "cinematic_nature",
+        },
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["clip_count"] == 5
+    assert body["clip_duration_sec"] == 4
+    assert body["total_duration_sec"] == 20
+    scenes = body["scenes"]
+    assert len(scenes) == 5
+    for idx, sc in enumerate(scenes):
+        assert sc["scene_number"] == idx + 1
+        assert sc["start_sec"] == idx * 4
+        assert sc["end_sec"] == (idx + 1) * 4
+        assert len(sc["prompt"]) >= 250
+        assert "9:16" in sc["prompt"]
+        assert "no on-screen text" in sc["prompt"].lower()
+
+
 def test_chrome_bridge_zip_and_bidirectional_ws_job_dispatch(client: TestClient):
     """Test real Render <-> PC Chrome Bridge WebSocket job relay end-to-end."""
     z = client.get("/api/browser/connector.zip")
     assert z.status_code == 200
     zf = zipfile.ZipFile(io.BytesIO(z.content))
-    assert "MindSpace_Chrome_Bridge/mindspace_runner.py" in zf.namelist()
-    assert "MindSpace_Chrome_Bridge/Запустити_Chrome_Міст.bat" in zf.namelist()
+    assert "MindSpaseAi_Chrome_Bridge/mindspace_runner.py" in zf.namelist()
+    assert "MindSpaseAi_Chrome_Bridge/Запустити_Chrome_Міст.bat" in zf.namelist()
+    bat_text = zf.read("MindSpaseAi_Chrome_Bridge/Запустити_Chrome_Міст.bat").decode("utf-8")
+    assert "pip install" in bat_text
 
     result_holder: dict = {}
 
