@@ -12,6 +12,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { usePersistedState } from '../hooks/usePersistedState';
 import type { CompetitorPost, CompetitorsResponse, Platform } from '../types/api';
 import { formatNum, platformShort } from '../utils/format';
 
@@ -43,15 +44,15 @@ export const CompetitorsPage: React.FC<CompetitorsPageProps> = ({
   const [collecting, setCollecting] = useState(false);
   const [liveScraping, setLiveScraping] = useState(false);
 
-  const [scrapeQuery, setScrapeQuery] = useState('психология тревожность дыхание');
-  const [scrapePlatforms, setScrapePlatforms] = useState<Platform[]>(['youtube', 'tiktok']);
-  const [headlessScrape, setHeadlessScrape] = useState(false);
+  const [scrapeQuery, setScrapeQuery] = usePersistedState('comp_scrape_query', 'психология тревожность дыхание');
+  const [scrapePlatforms, setScrapePlatforms] = usePersistedState<Platform[]>('comp_scrape_plats', ['youtube', 'tiktok']);
+  const [headlessScrape, setHeadlessScrape] = usePersistedState('comp_headless', false);
 
-  const [platform, setPlatform] = useState<string>('all');
-  const [topic, setTopic] = useState<string>('all');
-  const [outliersOnly, setOutliersOnly] = useState<boolean>(true);
-  const [search, setSearch] = useState<string>('');
-  const [sort, setSort] = useState<string>('outlier_desc');
+  const [platform, setPlatform] = usePersistedState<string>('comp_filter_plat', 'all');
+  const [topic, setTopic] = usePersistedState<string>('comp_filter_topic', 'all');
+  const [outliersOnly, setOutliersOnly] = usePersistedState<boolean>('comp_outliers_only', true);
+  const [search, setSearch] = usePersistedState<string>('comp_search', '');
+  const [sort, setSort] = usePersistedState<string>('comp_sort', 'outlier_desc');
 
   const loadData = useCallback(async () => {
     setLoading(true);

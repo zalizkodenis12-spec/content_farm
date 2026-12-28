@@ -4,10 +4,24 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 Platform = Literal["tiktok", "instagram", "youtube"]
+AllPlatform = Literal["tiktok", "instagram", "youtube", "whatsapp", "facebook"]
 VideoStyle = Literal["cartoon_story", "mindful_motion", "clip_montage", "veo_ai", "minimal_cards"]
 MusicMode = Literal["replace_builtin", "replace_custom", "keep_with_music", "voice_only", "muted_for_platform"]
 SubtitleStyle = Literal["capcut_pop", "minimal_mint", "classic_card", "none"]
 ResolutionMode = Literal["hd_720", "fhd_1080"]
+
+
+class AccountCreate(BaseModel):
+    platform: AllPlatform
+    handle: str = Field(..., min_length=1)
+    display_name: str = Field(..., min_length=1)
+    profile_url: str = Field(default="")
+    niche: str = "Психология и духовные практики"
+    bio: str = ""
+    chrome_profile: str = "default"
+    status: Literal["ready", "connected", "needs_auth", "limited", "suspended"] = "connected"
+    followers: int = Field(default=0, ge=0)
+    is_active: bool = True
 
 
 class AccountUpdate(BaseModel):
@@ -16,9 +30,34 @@ class AccountUpdate(BaseModel):
     profile_url: Optional[str] = None
     niche: Optional[str] = None
     bio: Optional[str] = None
-    status: Optional[Literal["ready", "connected", "needs_auth"]] = None
+    chrome_profile: Optional[str] = None
+    status: Optional[Literal["ready", "connected", "needs_auth", "limited", "suspended"]] = None
+    health_status: Optional[Literal["active", "warning", "limited_reach", "blocked", "unchecked"]] = None
+    restriction_note: Optional[str] = None
     followers: Optional[int] = None
     baseline_followers: Optional[int] = None
+    is_active: Optional[bool] = None
+
+
+class InterimReportCreate(BaseModel):
+    report_type: Literal["started", "checkpoint_2h", "finished"] = "checkpoint_2h"
+    done_summary: str = Field(..., min_length=2)
+    result_summary: str = ""
+    in_progress: str = ""
+    drive_sheet_url: str = ""
+
+
+class OutreachEntryCreate(BaseModel):
+    channel: Literal["whatsapp", "facebook", "real_estate"]
+    name: str = Field(..., min_length=1)
+    contact_or_url: str = ""
+    status: str = "В работе"
+    reply_or_proof: str = ""
+    reason_if_not_sent: str = ""
+
+
+class WorkspaceStateUpdate(BaseModel):
+    state: dict[str, Any]
 
 
 class CompetitorAuthorCreate(BaseModel):
@@ -86,7 +125,7 @@ class CreateCustomVideoRequest(BaseModel):
     music_volume: float = Field(default=0.22, ge=0.0, le=1.0)
     subtitle_style: SubtitleStyle = "capcut_pop"
     resolution: ResolutionMode = "hd_720"
-    duration_sec: int = Field(default=24, ge=8, le=60)
+    duration_sec: int = Field(default=20, ge=8, le=60)
     source_clips: list[str] = Field(default_factory=list)
     hashtags_4: list[str] = Field(default_factory=list)
     boost: BoostSettings = Field(default_factory=BoostSettings)
@@ -137,6 +176,7 @@ class VideoUpdateRequest(BaseModel):
 class PublishRequest(BaseModel):
     video_ids: list[str] = Field(default_factory=list)
     platforms: list[Platform] = Field(default_factory=lambda: ["tiktok", "instagram", "youtube"])
+    account_ids: dict[str, str] = Field(default_factory=dict)
     mode: Literal["auto", "playwright_live", "sandbox", "live_api", "webhook"] = "auto"
     stop_before_publish: Optional[bool] = None
     allow_comments: bool = True
@@ -189,6 +229,7 @@ class SettingsUpdateRequest(BaseModel):
     tiktok_boost_tag: Optional[str] = None
     instagram_boost_tag: Optional[str] = None
     youtube_boost_tag: Optional[str] = None
+    drive_sheet_url: Optional[str] = None
     openai_api_key: Optional[str] = None
     gemini_api_key: Optional[str] = None
     youtube_api_key: Optional[str] = None

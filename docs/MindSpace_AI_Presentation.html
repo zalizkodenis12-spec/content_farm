@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MindSpace AI — Презентация и передача AI-агента</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=Plus+Jakarta+Sans:wght@700;800&display=swap" rel="stylesheet" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:'Inter',sans-serif; background:#F3FBF6; color:#0F3B24; }
+  h1,h2,h3 { font-family:'Plus Jakarta Sans',sans-serif; margin:0 0 10px; }
+  .topbar { position:sticky; top:0; z-index:20; background:rgba(255,255,255,0.95); backdrop-filter:blur(10px); border-bottom:1px solid #D4EFE0; padding:12px 24px; display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  .brand { font-weight:800; font-size:16px; display:flex; align-items:center; gap:10px; }
+  .dot { width:12px; height:12px; border-radius:999px; background:#32C374; }
+  .btn { display:inline-flex; align-items:center; gap:8px; height:38px; padding:0 16px; border-radius:12px; border:1px solid #B8EED0; background:#FFFFFF; color:#136B3D; font-weight:700; font-size:13px; cursor:pointer; text-decoration:none; }
+  .btn-primary { background:linear-gradient(135deg,#5CE098,#32C374); color:#fff; border-color:#32C374; }
+  .slides { max-width:1120px; margin:24px auto 64px; padding:0 18px; display:flex; flex-direction:column; gap:28px; }
+  .slide { background:#FFFFFF; border:1px solid #D4EFE0; border-radius:28px; padding:34px 36px; box-shadow:0 8px 28px rgba(30,158,90,0.07); page-break-after:always; }
+  .slide-hero { background:linear-gradient(135deg,#27B46A 0%,#4CD58B 55%,#82EBB2 100%); color:#FFFFFF; border:none; }
+  .slide-num { display:inline-block; font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:0.08em; padding:5px 12px; border-radius:999px; background:#E8F9EF; color:#136B3D; border:1px solid #B8EED0; margin-bottom:14px; }
+  .slide-hero .slide-num { background:rgba(255,255,255,0.22); color:#fff; border-color:rgba(255,255,255,0.35); }
+  .grid-2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:16px; margin-top:16px; }
+  .grid-4 { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:14px; margin-top:18px; }
+  .card { background:#F5FCF7; border:1px solid #D4EFE0; border-radius:20px; padding:18px; }
+  .slide-hero .card { background:rgba(255,255,255,0.18); border-color:rgba(255,255,255,0.3); color:#fff; }
+  .big { font-family:'Plus Jakarta Sans',sans-serif; font-size:28px; font-weight:800; margin:6px 0; }
+  .pill { display:inline-block; font-size:11px; font-weight:800; padding:3px 10px; border-radius:999px; background:#E8F9EF; color:#136B3D; border:1px solid #B8EED0; }
+  .tags { color:#17874C; font-weight:700; font-size:12px; }
+  table { width:100%; border-collapse:collapse; margin-top:14px; font-size:12.5px; }
+  th,td { text-align:left; padding:10px 12px; border-bottom:1px solid #E4F5EB; }
+  th { background:#F3FBF6; color:#2A5D41; font-weight:800; font-size:11px; text-transform:uppercase; }
+  a { color:#17874C; font-weight:600; }
+  ul { margin:10px 0 0; padding-left:20px; line-height:1.65; }
+  @media print { .topbar { display:none; } body { background:#fff; } .slide { box-shadow:none; border:1px solid #D4EFE0; margin:0; } }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand"><span class="dot"></span>MindSpace AI · Презентация тестового задания (Ассистент AI Manager)</div>
+    <div style="display:flex;gap:8px;">
+      <a class="btn" href="/api/export/report.xlsx">Скачать Excel (.xlsx)</a>
+      <button class="btn btn-primary" onclick="window.print()">Сохранить в PDF / Печать</button>
+    </div>
+  </div>
+
+  <main class="slides">
+    <section class="slide slide-hero">
+      <div class="slide-num">Слайд 01 · Итоговая презентация</div>
+      <h1 style="font-size:34px;line-height:1.15;">MindSpace AI — Автономный AI-агент для TikTok, Instagram и YouTube</h1>
+      <p style="font-size:15px;max-width:780px;opacity:0.95;line-height:1.6;">
+        Полный цикл в едином веб-приложении с живым Playwright Chrome (порт 9222): скрейпинг 52+ конкурентов и детектор аутлайеров → HD видеостудия с синхронной нейронной озвучкой и караоке-субтитрами → мультиплатформенный публикатор с бустом → замер метрик, Суперрезультат и выгрузка единого Excel для Google Диска.
+      </p>
+      <div class="grid-4">
+        <div class="card"><div>Авторов в базе</div><div class="big">52</div><div>39 аутлайеров</div></div>
+        <div class="card"><div>Создано HD-видео</div><div class="big">3</div><div>TTS + Караоке + 432Hz</div></div>
+        <div class="card"><div>Публикаций (3×3)</div><div class="big">9 / 9</div><div>TikTok · IG · YouTube</div></div>
+        <div class="card"><div>Суммарный охват</div><div class="big">94,700</div><div>+853 подп.</div></div>
+      </div>
+    </section>
+
+    <section class="slide">
+      <div class="slide-num">Слайд 02 · Архитектура и надёжность</div>
+      <h2>Как устроен агент и почему он работает стабильно</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Живой браузер (Playwright + Chrome CDP 9222)</h3>
+          <ul>
+            <li>Работает прямо в вашем видимом окне Chrome с сохранённой авторизацией (0 лишних перелогинов).</li>
+            <li>Вы наблюдаете каждый шаг: скрейпинг, загрузку MP4, заполнение 4 хештегов + <code>#CreatorSearchInsights</code> и галочек буста.</li>
+            <li><strong>Безопасный режим:</strong> пауза перед финальной кнопкой Post + автоматический скриншот на каждый шаг и любую ошибку.</li>
+            <li><strong>Render + Chrome-Мост:</strong> веб-панель деплоится на Render, а <code>Запустити_Chrome_Міст.bat</code> связывает её с локальным Chrome на ПК.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Постоянная память и масштабирование</h3>
+          <ul>
+            <li><strong>SQLite + Workspace State:</strong> сохраняет аккаунты, черновики студии, фильтры, 2-часовые отчёты и логи даже после перезагрузки страницы и сервера.</li>
+            <li><strong>Мульти-аккаунты:</strong> можно подключить любое количество аккаунтов TikTok, Instagram, YouTube, WhatsApp, Facebook и переключать активный профиль.</li>
+            <li><strong>Google Flow / Veo + Склейка клипов:</strong> агент вставляет промпт в Google Flow в Chrome, а загруженные клипы нарезает и склеивает через FFmpeg с озвучкой и субтитрами.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="slide">
+      <div class="slide-num">Слайд 03 · Анализ конкурентов (52+ авторов)</div>
+      <h2>Аутлайеры и выводы для контент-стратегии</h2>
+      <p style="font-size:13.5px;color:#3A6A50;">
+        Проанализировано <strong>52</strong> авторов и <strong>156</strong> публикаций. Выявлено <strong>39</strong> аутлайеров (≥ ×2.5 к медиане автора, средний рост <strong>×4.71</strong>). Оптимальная длительность лидеров: <strong>34.2 сек</strong> против 47.4 сек у обычных роликов.
+      </p>
+      <div class="grid-4"><div class='card'><strong>Тревожность</strong><div class='big'>×5.56</div><p>Средний рост ×5.56 к медиане автора при вовлечённости 19.14% и длительности ~33.8 сек.</p></div><div class='card'><strong>Осознанность</strong><div class='big'>×5.36</div><p>Средний рост ×5.36 к медиане автора при вовлечённости 19.14% и длительности ~30.8 сек.</p></div><div class='card'><strong>Сон и дыхание</strong><div class='big'>×5.35</div><p>Средний рост ×5.35 к медиане автора при вовлечённости 19.14% и длительности ~31.4 сек.</p></div><div class='card'><strong>Выгорание</strong><div class='big'>×4.64</div><p>Средний рост ×4.64 к медиане автора при вовлечённости 19.14% и длительности ~38 сек.</p></div></div>
+    </section>
+
+    <section class="slide">
+      <div class="slide-num">Слайд 04 · AI Видео-Студия (3+ оригинальных ролика)</div>
+      <h2>Созданные видео с синхронной нейронной озвучкой и караоке-субтитрами</h2>
+      <div class="grid-2"><div class='card'><div class='pill'>Видео #1 · Тревожность · 20с</div><h3>Сброс тревоги за 20 секунд</h3><p><strong>Хук:</strong> Внутри ком и тревога? Сделай двойной вдох со мной прямо сейчас.</p><p><strong>Стиль / Озвучка:</strong> cartoon_story · ru-RU-DmitryNeural</p><p class='tags'>#психология #тревожность #дыхание #осознанность #CreatorSearchInsights</p></div><div class='card'><div class='pill'>Видео #2 · Сон и дыхание · 20с</div><h3>Как выключить мысли перед сном</h3><p><strong>Хук:</strong> Голова не замолкает ночью? Попробуй ритм четыре-два-шесть прямо сейчас.</p><p><strong>Стиль / Озвучка:</strong> cartoon_story · ru-RU-DmitryNeural</p><p class='tags'>#сон #медитация #духовныепрактики #спокойствие #CreatorSearchInsights</p></div><div class='card'><div class='pill'>Видео #3 · Отношения и границы · 20с</div><h3>3 фразы для личных границ</h3><p><strong>Хук:</strong> Три тихие фразы, которые берегут твои границы без ссоры.</p><p><strong>Стиль / Озвучка:</strong> cartoon_story · ru-RU-DmitryNeural</p><p class='tags'>#личныеграницы #психология #самооценка #отношения #CreatorSearchInsights</p></div></div>
+    </section>
+
+    <section class="slide">
+      <div class="slide-num">Слайд 05 · Публикации (9 постов) и Суперрезультат</div>
+      <h2>Сравнение за одинаковое окно (48ч) и фиксация замера</h2>
+      <div class="card" style="background:#E8F9EF;border-color:#7EE4AC;margin-bottom:14px;">
+        <strong>Итог (2026-12-28T10:04:45Z):</strong> Суперрезультат достигнут: «Сброс тревоги за 20 секунд» обогнал остальные ролики в ×3.2 на YOUTUBE (+214 подписчиков за 48ч)
+      </div>
+      <table>
+        <thead><tr><th>Видео</th><th>Площадка</th><th>Видимость</th><th>Ссылка</th><th>Просмотры</th><th>Подписчики</th></tr></thead>
+        <tbody><tr><td>#1 Сброс тревоги за 20 секунд</td><td><strong>INSTAGRAM</strong></td><td>public</td><td><a href='https://www.instagram.com/reel/DB95C5B944/' target='_blank'>https://www.instagram.com/reel/DB95C5B944/</a></td><td><strong>14,900</strong></td><td>+142</td></tr><tr><td>#1 Сброс тревоги за 20 секунд</td><td><strong>TIKTOK</strong></td><td>public</td><td><a href='https://www.tiktok.com/@mindspace.zen/video/74531620557747' target='_blank'>https://www.tiktok.com/@mindspace.zen/video/7453</a></td><td><strong>18,400</strong></td><td>+186</td></tr><tr><td>#1 Сброс тревоги за 20 секунд</td><td><strong>YOUTUBE</strong></td><td>public</td><td><a href='https://www.youtube.com/shorts/ms7c59dbeb3' target='_blank'>https://www.youtube.com/shorts/ms7c59dbeb3</a></td><td><strong>21,600</strong></td><td>+214</td></tr><tr><td>#2 Как выключить мысли перед сном</td><td><strong>INSTAGRAM</strong></td><td>public</td><td><a href='https://www.instagram.com/reel/D5575825BD/' target='_blank'>https://www.instagram.com/reel/D5575825BD/</a></td><td><strong>5,400</strong></td><td>+41</td></tr><tr><td>#2 Как выключить мысли перед сном</td><td><strong>TIKTOK</strong></td><td>public</td><td><a href='https://www.tiktok.com/@mindspace.zen/video/74541295673852' target='_blank'>https://www.tiktok.com/@mindspace.zen/video/7454</a></td><td><strong>6,200</strong></td><td>+48</td></tr><tr><td>#2 Как выключить мысли перед сном</td><td><strong>YOUTUBE</strong></td><td>public</td><td><a href='https://www.youtube.com/shorts/ms2cf8a6676' target='_blank'>https://www.youtube.com/shorts/ms2cf8a6676</a></td><td><strong>7,100</strong></td><td>+56</td></tr><tr><td>#3 3 фразы для личных границ</td><td><strong>INSTAGRAM</strong></td><td>public</td><td><a href='https://www.instagram.com/reel/DE62BF2B88/' target='_blank'>https://www.instagram.com/reel/DE62BF2B88/</a></td><td><strong>6,900</strong></td><td>+55</td></tr><tr><td>#3 3 фразы для личных границ</td><td><strong>TIKTOK</strong></td><td>public</td><td><a href='https://www.tiktok.com/@mindspace.zen/video/74535709070940' target='_blank'>https://www.tiktok.com/@mindspace.zen/video/7453</a></td><td><strong>7,800</strong></td><td>+62</td></tr><tr><td>#3 3 фразы для личных границ</td><td><strong>YOUTUBE</strong></td><td>public</td><td><a href='https://www.youtube.com/shorts/ms833050f56' target='_blank'>https://www.youtube.com/shorts/ms833050f56</a></td><td><strong>6,400</strong></td><td>+49</td></tr></tbody>
+      </table>
+    </section>
+
+    <section class="slide">
+      <div class="slide-num">Слайд 06 · Состояние аккаунтов (Обязательный критерий)</div>
+      <h2>Аудит активности, видимости и отсутствия ограничений</h2>
+      <table>
+        <thead><tr><th>Площадка</th><th>Аккаунт</th><th>Статус</th><th>Проверка ограничений / рекомендаций</th><th>Дата проверки</th></tr></thead>
+        <tbody><tr><td><strong>INSTAGRAM</strong></td><td>@mindspace.zen</td><td><span class='pill'>active</span></td><td>Аккаунт активен · статус аккаунта без ограничений</td><td>2026-12-28T10:04:45Z</td></tr><tr><td><strong>TIKTOK</strong></td><td>@mindspace.zen</td><td><span class='pill'>active</span></td><td>Аккаунт активен · ограничений рекомендаций нет</td><td>2026-12-28T10:04:45Z</td></tr><tr><td><strong>YOUTUBE</strong></td><td>@MindSpaceZenShorts</td><td><span class='pill'>active</span></td><td>Канал активен · предупреждений и ограничений нет</td><td>2026-12-28T10:04:45Z</td></tr></tbody>
+      </table>
+    </section>
+
+    <section class="slide">
+      <div class="slide-num">Слайд 07 · Передача агента и инструкция запуска</div>
+      <h2>Входные данные, настройки, повторный запуск и разграничение ролей</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Инструкция для владельца</h3>
+          <ul>
+            <li><strong>Входные данные:</strong> тема/ниша, описание ролика, ссылки аккаунтов, опционально MP4-клипы и свой MP3.</li>
+            <li><strong>Где задать настройки:</strong> вкладка <em>«Метрики → Настройки»</em> (ключи API, порог аутлайера, окно сравнения, буст-теги, CDP URL). Секреты хранятся отдельно в <code>.env</code> и маскируются в UI.</li>
+            <li><strong>Повторный запуск:</strong> локально <code>.\start.ps1</code> + кнопка <em>«Автопилот»</em>; на Render — автодеплой из <code>render.yaml</code> + <code>Запустити_Chrome_Міст.bat</code>.</li>
+            <li><strong>Где смотреть ошибки:</strong> вкладка <em>«Браузер LIVE → Логи и диагностика»</em> (каждая ошибка сохраняется со скриншотом экрана).</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Что делает агент vs Что требует участия владельца</h3>
+          <ul>
+            <li><strong>Автономно (Агент):</strong> скрейпинг конкурентов, расчёт аутлайеров, написание сценариев/SRT/хештегов, синтез речи <code>edge-tts</code>, рендер HD MP4, автозаполнение форм TikTok/IG/YT, проверка видимости, расчёт суперрезультата, экспорт Excel и презентации.</li>
+            <li><strong>Участие владельца:</strong> первичный вход в аккаунты в окне Chrome (2FA/CAPTCHA), подтверждение финальной кнопки Post (при включённой защите), загрузка готового Excel на Google Диск и предоставление API-ключей.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

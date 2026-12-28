@@ -1,9 +1,12 @@
 import type {
   AccountItem,
+  AllPlatform,
   BrowserStatusResponse,
   CompetitorsResponse,
+  InterimReportItem,
   MetricsSummaryResponse,
   MusicMode,
+  OutreachEntryItem,
   OverviewResponse,
   Platform,
   PublicationItem,
@@ -25,7 +28,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     let detail = `HTTP ${resp.status}`;
     try {
       const data = await resp.json();
-      if (data?.detail) detail = String(data.detail);
+      if (Array.isArray(data?.detail)) {
+        detail = data.detail.map((e: { msg?: string; loc?: unknown[] }) => e?.msg || JSON.stringify(e)).join('; ');
+      } else if (data?.detail) {
+        detail = String(data.detail);
+      }
     } catch {
       // ignore
     }
@@ -70,12 +77,75 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ prompt, aspect_ratio }) },
     ),
 
-  // Accounts
-  updateAccount: (platform: Platform, patch: Partial<AccountItem>) =>
-    request<AccountItem>(`/api/accounts/${platform}`, {
+  // Accounts (Unlimited Multi-Account + Health Audit)
+  listAccounts: () => request<AccountItem[]>('/api/accounts'),
+
+  createAccount: (payload: {
+    platform: AllPlatform;
+    handle: string;
+    display_name: string;
+    profile_url?: string;
+    niche?: string;
+    bio?: string;
+    chrome_profile?: string;
+    followers?: number;
+    is_active?: boolean;
+  }) =>
+    request<AccountItem>('/api/accounts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateAccount: (target: string, patch: Partial<AccountItem>) =>
+    request<AccountItem>(`/api/accounts/${target}`, {
       method: 'PUT',
       body: JSON.stringify(patch),
     }),
+
+  activateAccount: (accId: string) =>
+    request<AccountItem>(`/api/accounts/${accId}/activate`, { method: 'POST' }),
+
+  deleteAccount: (accId: string) =>
+    request<{ deleted: boolean }>(`/api/accounts/${accId}`, { method: 'DELETE' }),
+
+  checkAccountsHealth: () =>
+    request<{ checked_at: string; accounts: AccountItem[] }>('/api/accounts/check-health', {
+      method: 'POST',
+    }),
+
+  // Interim 2-hour reports & Outreach tracker (WhatsApp / Facebook / Real Estate)
+  getInterimReports: () => request<InterimReportItem[]>('/api/reports/interim'),
+
+  createInterimReport: (payload: {
+    report_type: 'started' | 'checkpoint_2h' | 'finished';
+    done_summary: string;
+    result_summary: string;
+    in_progress: string;
+    drive_sheet_url: string;
+  }) =>
+    request<InterimReportItem>('/api/reports/interim', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getOutreach: (channel = 'all') =>
+    request<OutreachEntryItem[]>(`/api/reports/outreach?channel=${channel}`),
+
+  createOutreach: (payload: {
+    channel: 'whatsapp' | 'facebook' | 'real_estate';
+    name: string;
+    contact_or_url: string;
+    status: string;
+    reply_or_proof: string;
+    reason_if_not_sent: string;
+  }) =>
+    request<OutreachEntryItem>('/api/reports/outreach', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteOutreach: (entryId: string) =>
+    request<{ deleted: boolean }>(`/api/reports/outreach/${entryId}`, { method: 'DELETE' }),
 
   // Competitors & Live Playwright Scraper
   getCompetitors: (params: {

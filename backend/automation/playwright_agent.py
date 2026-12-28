@@ -468,9 +468,10 @@ async def publish_video_via_playwright(
     configures comments/duet/stitch, and optionally stops right before the final Publish click for visual confirmation.
     """
     run_id = f"run-pub-{platform}-{uuid.uuid4().hex[:6]}"
-    mp4_path = MEDIA_DIR / str(video.get("video_file") or "")
-    if not mp4_path.exists():
-        return {"ok": False, "status": "failed", "error": f"MP4 файл не найден: {mp4_path}"}
+    vfile = str(video.get("video_file") or "").strip()
+    mp4_path = MEDIA_DIR / Path(vfile).name if vfile else Path("")
+    if not vfile or not mp4_path.is_file():
+        return {"ok": False, "status": "failed", "error": f"MP4 файл не найден (сначала отрендерите видео): {vfile}"}
 
     stop_before = bool(boost_settings.get("stop_before_publish", True))
     allow_comments = bool(boost_settings.get("allow_comments", True))

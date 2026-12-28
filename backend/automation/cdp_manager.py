@@ -74,7 +74,9 @@ def launch_live_chrome(
         "--disable-blink-features=AutomationControlled",
     ]
     if start_url and start_url.strip():
-        args.append(start_url.strip())
+        clean_url = start_url.strip()
+        if clean_url.startswith(("http://", "https://")):
+            args.append(clean_url)
 
     popen_kwargs: dict[str, Any] = {
         "stdin": subprocess.DEVNULL,

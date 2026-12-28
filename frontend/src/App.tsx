@@ -4,6 +4,7 @@ import { BottomNav } from './components/BottomNav';
 import { DetailDrawer } from './components/DetailDrawer';
 import { ToastAlerts } from './components/ToastAlerts';
 import { TopHeader } from './components/TopHeader';
+import { usePersistedState } from './hooks/usePersistedState';
 import { BrowserPage } from './pages/BrowserPage';
 import { CompetitorsPage } from './pages/CompetitorsPage';
 import { MetricsSettingsPage } from './pages/MetricsSettingsPage';
@@ -13,7 +14,7 @@ import { StudioPage } from './pages/StudioPage';
 import type { CompetitorPost, OverviewResponse, TabKey, ToastItem } from './types/api';
 
 export const App: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<TabKey>('overview');
+  const [activeTab, setActiveTab] = usePersistedState<TabKey>('active_tab', 'overview');
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [autopilotBusy, setAutopilotBusy] = useState(false);
@@ -120,6 +121,7 @@ export const App: React.FC = () => {
         {activeTab === 'studio' && (
           <StudioPage
             seedPost={studioSeedPost}
+            onConsumeSeedPost={() => setStudioSeedPost(null)}
             onGoPublish={() => setActiveTab('publish')}
             onReloadOverview={loadOverview}
             onNotify={notify}

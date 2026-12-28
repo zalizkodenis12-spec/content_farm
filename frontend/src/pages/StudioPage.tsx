@@ -16,6 +16,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { usePersistedState } from '../hooks/usePersistedState';
 import type {
   CompetitorPost,
   MusicMode,
@@ -30,6 +31,7 @@ import { platformLabel } from '../utils/format';
 
 interface StudioPageProps {
   seedPost?: CompetitorPost | null;
+  onConsumeSeedPost?: () => void;
   onGoPublish: () => void;
   onReloadOverview: () => void;
   onNotify: (title: string, message?: string, variant?: 'info' | 'success' | 'warning') => void;
@@ -37,6 +39,7 @@ interface StudioPageProps {
 
 export const StudioPage: React.FC<StudioPageProps> = ({
   seedPost,
+  onConsumeSeedPost,
   onGoPublish,
   onReloadOverview,
   onNotify,
@@ -50,27 +53,28 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const [savingId, setSavingId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
 
-  // Pro Custom Video Builder State
-  const [topic, setTopic] = useState('Психология и осознанность');
-  const [customTitle, setCustomTitle] = useState('Как быстро убрать тревогу');
-  const [customPrompt, setCustomPrompt] = useState(
+  // Pro Custom Video Builder State (Persisted to localStorage + SQLite — never lost on reload!)
+  const [topic, setTopic] = usePersistedState('studio_topic', 'Психология и осознанность');
+  const [customTitle, setCustomTitle] = usePersistedState('studio_title', 'Как быстро убрать тревогу');
+  const [customPrompt, setCustomPrompt] = usePersistedState(
+    'studio_prompt',
     'Спокойный и понятный разбор: почему тревога застревает в теле и как простое дыхание 4-2-6 возвращает внутреннюю опору за 20 секунд.',
   );
-  const [style, setStyle] = useState<VideoStyle>('cartoon_story');
-  const [voice, setVoice] = useState('ru-RU-DmitryNeural');
-  const [musicMode, setMusicMode] = useState<MusicMode>('replace_builtin');
-  const [musicTrack, setMusicTrack] = useState('calm_432hz');
-  const [customMusicFile, setCustomMusicFile] = useState('');
-  const [musicVolume, setMusicVolume] = useState(0.22);
-  const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyle>('capcut_pop');
-  const [resolution, setResolution] = useState<ResolutionMode>('hd_720');
-  const [durationSec, setDurationSec] = useState(20);
-  const [selectedClips, setSelectedClips] = useState<string[]>([]);
-  const [tagsInput, setTagsInput] = useState('#психология #тревожность #осознанность #спокойствие');
-  const [tiktokBoostTag, setTiktokBoostTag] = useState('#CreatorSearchInsights');
-  const [allowComments, setAllowComments] = useState(true);
-  const [allowDuet, setAllowDuet] = useState(true);
-  const [allowStitch, setAllowStitch] = useState(true);
+  const [style, setStyle] = usePersistedState<VideoStyle>('studio_style', 'cartoon_story');
+  const [voice, setVoice] = usePersistedState('studio_voice', 'ru-RU-DmitryNeural');
+  const [musicMode, setMusicMode] = usePersistedState<MusicMode>('studio_music_mode', 'replace_builtin');
+  const [musicTrack, setMusicTrack] = usePersistedState('studio_music_track', 'calm_432hz');
+  const [customMusicFile, setCustomMusicFile] = usePersistedState('studio_custom_music', '');
+  const [musicVolume, setMusicVolume] = usePersistedState('studio_music_vol', 0.22);
+  const [subtitleStyle, setSubtitleStyle] = usePersistedState<SubtitleStyle>('studio_sub_style', 'capcut_pop');
+  const [resolution, setResolution] = usePersistedState<ResolutionMode>('studio_res', 'hd_720');
+  const [durationSec, setDurationSec] = usePersistedState('studio_dur', 20);
+  const [selectedClips, setSelectedClips] = usePersistedState<string[]>('studio_clips', []);
+  const [tagsInput, setTagsInput] = usePersistedState('studio_tags', '#психология #тревожность #осознанность #спокойствие');
+  const [tiktokBoostTag, setTiktokBoostTag] = usePersistedState('studio_tt_boost', '#CreatorSearchInsights');
+  const [allowComments, setAllowComments] = usePersistedState('studio_allow_comments', true);
+  const [allowDuet, setAllowDuet] = usePersistedState('studio_allow_duet', true);
+  const [allowStitch, setAllowStitch] = usePersistedState('studio_allow_stitch', true);
 
   const [activePlatTab, setActivePlatTab] = useState<Record<string, Platform>>({});
   const [drafts, setDrafts] = useState<Record<string, Partial<VideoItem>>>({});
@@ -80,8 +84,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       setTopic(seedPost.topic || 'Психология');
       setCustomTitle(seedPost.title.slice(0, 50));
       setCustomPrompt(`Вдохновлено аутлайером ${seedPost.author_handle} (×${seedPost.outlier_ratio}): ${seedPost.hook_text}. ${seedPost.delivery_style}.`);
+      onConsumeSeedPost?.();
     }
-  }, [seedPost]);
+  }, [seedPost, onConsumeSeedPost, setTopic, setCustomTitle, setCustomPrompt]);
 
   const loadStudio = useCallback(async () => {
     setLoading(true);

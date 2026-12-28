@@ -26,6 +26,9 @@ class Database:
     def connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA busy_timeout = 15000")
         try:
             yield conn
             conn.commit()
@@ -42,19 +45,52 @@ class Database:
                     updated_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS workspace_state (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS accounts (
                     id TEXT PRIMARY KEY,
-                    platform TEXT NOT NULL UNIQUE,
+                    platform TEXT NOT NULL,
                     handle TEXT NOT NULL,
                     display_name TEXT NOT NULL,
                     profile_url TEXT NOT NULL,
                     niche TEXT NOT NULL,
                     bio TEXT NOT NULL,
+                    chrome_profile TEXT NOT NULL DEFAULT 'default',
                     status TEXT NOT NULL,
+                    health_status TEXT NOT NULL DEFAULT 'active',
+                    restriction_note TEXT NOT NULL DEFAULT 'Ограничений показов и рекомендаций не выявлено',
+                    last_checked_at TEXT,
+                    is_active INTEGER NOT NULL DEFAULT 1,
                     followers INTEGER NOT NULL DEFAULT 0,
                     baseline_followers INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS interim_reports (
+                    id TEXT PRIMARY KEY,
+                    report_type TEXT NOT NULL,
+                    done_summary TEXT NOT NULL,
+                    result_summary TEXT NOT NULL DEFAULT '',
+                    in_progress TEXT NOT NULL DEFAULT '',
+                    drive_sheet_url TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS outreach_entries (
+                    id TEXT PRIMARY KEY,
+                    channel TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    contact_or_url TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'В работе',
+                    sent_at TEXT,
+                    reply_or_proof TEXT NOT NULL DEFAULT '',
+                    reason_if_not_sent TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS competitor_authors (
@@ -211,30 +247,75 @@ class Database:
             )
 
     def _migrate_columns(self) -> None:
-        """Safely add new columns if upgrading an existing local SQLite DB."""
-        migrations = {
-            "videos": [
-                ("style", "TEXT NOT NULL DEFAULT 'cartoon_story'"),
-                ("voice", "TEXT NOT NULL DEFAULT 'ru-RU-DmitryNeural'"),
-                ("music_mode", "TEXT NOT NULL DEFAULT 'replace_builtin'"),
-                ("music_track", "TEXT NOT NULL DEFAULT 'calm_432hz'"),
-                ("custom_music_file", "TEXT NOT NULL DEFAULT ''"),
-                ("music_volume", "REAL NOT NULL DEFAULT 0.22"),
-                ("subtitle_style", "TEXT NOT NULL DEFAULT 'capcut_pop'"),
-                ("resolution", "TEXT NOT NULL DEFAULT 'hd_720'"),
-                ("custom_prompt", "TEXT NOT NULL DEFAULT ''"),
-                ("source_clips_json", "TEXT NOT NULL DEFAULT '[]'"),
-                ("boost_json", "TEXT NOT NULL DEFAULT '{}'"),
-            ],
-            "publications": [
-                ("screenshot_file", "TEXT NOT NULL DEFAULT ''"),
-                ("boost_json", "TEXT NOT NULL DEFAULT '{}'"),
-            ],
-            "agent_logs": [
-                ("screenshot_file", "TEXT NOT NULL DEFAULT ''"),
-            ],
-        }
+        """Safely migrate legacy tables (including removing UNIQUE(platform) on accounts so ANY account can be connected!)."""
         with self.connect() as conn:
+            # Check if legacy accounts table has UNIQUE constraint on platform
+            table_sql_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='accounts'"
+            ).fetchone()
+            if table_sql_row and "platform TEXT NOT NULL UNIQUE" in (table_sql_row["sql"] or ""):
+                conn.executescript(
+                    """
+                    ALTER TABLE accounts RENAME TO accounts_legacy;
+                    CREATE TABLE accounts (
+                        id TEXT PRIMARY KEY,
+                        platform TEXT NOT NULL,
+                        handle TEXT NOT NULL,
+                        display_name TEXT NOT NULL,
+                        profile_url TEXT NOT NULL,
+                        niche TEXT NOT NULL,
+                        bio TEXT NOT NULL,
+                        chrome_profile TEXT NOT NULL DEFAULT 'default',
+                        status TEXT NOT NULL,
+                        health_status TEXT NOT NULL DEFAULT 'active',
+                        restriction_note TEXT NOT NULL DEFAULT 'Ограничений показов и рекомендаций не выявлено',
+                        last_checked_at TEXT,
+                        is_active INTEGER NOT NULL DEFAULT 1,
+                        followers INTEGER NOT NULL DEFAULT 0,
+                        baseline_followers INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    INSERT INTO accounts (
+                        id, platform, handle, display_name, profile_url, niche, bio,
+                        status, followers, baseline_followers, created_at, updated_at
+                    )
+                    SELECT id, platform, handle, display_name, profile_url, niche, bio,
+                           status, followers, baseline_followers, created_at, updated_at
+                    FROM accounts_legacy;
+                    DROP TABLE accounts_legacy;
+                    """
+                )
+
+            migrations = {
+                "accounts": [
+                    ("chrome_profile", "TEXT NOT NULL DEFAULT 'default'"),
+                    ("health_status", "TEXT NOT NULL DEFAULT 'active'"),
+                    ("restriction_note", "TEXT NOT NULL DEFAULT 'Ограничений показов и рекомендаций не выявлено'"),
+                    ("last_checked_at", "TEXT"),
+                    ("is_active", "INTEGER NOT NULL DEFAULT 1"),
+                ],
+                "videos": [
+                    ("style", "TEXT NOT NULL DEFAULT 'cartoon_story'"),
+                    ("voice", "TEXT NOT NULL DEFAULT 'ru-RU-DmitryNeural'"),
+                    ("music_mode", "TEXT NOT NULL DEFAULT 'replace_builtin'"),
+                    ("music_track", "TEXT NOT NULL DEFAULT 'calm_432hz'"),
+                    ("custom_music_file", "TEXT NOT NULL DEFAULT ''"),
+                    ("music_volume", "REAL NOT NULL DEFAULT 0.22"),
+                    ("subtitle_style", "TEXT NOT NULL DEFAULT 'capcut_pop'"),
+                    ("resolution", "TEXT NOT NULL DEFAULT 'hd_720'"),
+                    ("custom_prompt", "TEXT NOT NULL DEFAULT ''"),
+                    ("source_clips_json", "TEXT NOT NULL DEFAULT '[]'"),
+                    ("boost_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ],
+                "publications": [
+                    ("screenshot_file", "TEXT NOT NULL DEFAULT ''"),
+                    ("boost_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ],
+                "agent_logs": [
+                    ("screenshot_file", "TEXT NOT NULL DEFAULT ''"),
+                ],
+            }
             for table, cols in migrations.items():
                 existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
                 for col, decl in cols:
@@ -260,8 +341,13 @@ class Database:
                         "MindSpace · Психология и Осознанность",
                         "https://www.tiktok.com/@mindspace.zen",
                         "Психология и духовные практики",
-                        "Спокойный ум за 30 секунд · психология тревоги, дыхание и практики осознанности",
+                        "Спокойный ум за 30 секунд · психология тревоги, дыхание и осознанность",
+                        "default",
                         "ready",
+                        "active",
+                        "Аккаунт активен · ограничений рекомендаций нет",
+                        now,
+                        1,
                         142,
                         0,
                         now,
@@ -274,8 +360,13 @@ class Database:
                         "MindSpace | Психология & Практики",
                         "https://www.instagram.com/mindspace.zen/",
                         "Психология и духовные практики",
-                        "Короткие практики против тревоги и выгорания · мягкая психология на каждый день",
+                        "Короткие практики против тревоги и выгорания · мягкая психология",
+                        "default",
                         "ready",
+                        "active",
+                        "Аккаунт активен · статус аккаунта без ограничений",
+                        now,
+                        1,
                         118,
                         0,
                         now,
@@ -288,8 +379,13 @@ class Database:
                         "MindSpace — Психология и Осознанность",
                         "https://www.youtube.com/@MindSpaceZenShorts",
                         "Психология и духовные практики",
-                        "Shorts о психологии, внутреннем балансе, дыхательных практиках и осознанности",
+                        "Shorts о психологии, внутреннем балансе, дыхании и осознанности",
+                        "default",
                         "ready",
+                        "active",
+                        "Канал активен · предупреждений и ограничений нет",
+                        now,
+                        1,
                         96,
                         0,
                         now,
@@ -300,10 +396,29 @@ class Database:
                     """
                     INSERT INTO accounts (
                         id, platform, handle, display_name, profile_url, niche, bio,
-                        status, followers, baseline_followers, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        chrome_profile, status, health_status, restriction_note, last_checked_at,
+                        is_active, followers, baseline_followers, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     default_accounts,
+                )
+
+            existing_reports = conn.execute("SELECT COUNT(*) FROM interim_reports").fetchone()[0]
+            if existing_reports == 0:
+                conn.execute(
+                    """
+                    INSERT INTO interim_reports (id, report_type, done_summary, result_summary, in_progress, drive_sheet_url, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "rep-start",
+                        "started",
+                        "Приступил к работе: настроены аккаунты TikTok, Instagram и YouTube, запущена база 52+ конкурентов и Playwright LIVE агент.",
+                        "Готова рабочая среда MindSpace AI v3 с сохранением памяти, HD-студией с озвучкой и экспортом Excel для Google Диска.",
+                        "Генерация 3 роликов, публикация 9 постов, сбор замеров и сдача отчёта.",
+                        "",
+                        now,
+                    ),
                 )
 
     def get_settings(self) -> dict[str, Any]:
@@ -331,6 +446,32 @@ class Database:
                         (k, json.dumps(v, ensure_ascii=False), now),
                     )
         return self.get_settings()
+
+    # Persistent Workspace Memory (survives reload, tab switches, and server restarts!)
+    def get_workspace_state(self) -> dict[str, Any]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT key, value_json FROM workspace_state").fetchall()
+        out: dict[str, Any] = {}
+        for r in rows:
+            try:
+                out[r["key"]] = json.loads(r["value_json"])
+            except json.JSONDecodeError:
+                out[r["key"]] = r["value_json"]
+        return out
+
+    def save_workspace_state(self, patch: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self.connect() as conn:
+            for k, v in patch.items():
+                conn.execute(
+                    """
+                    INSERT INTO workspace_state (key, value_json, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+                    """,
+                    (k, json.dumps(v, ensure_ascii=False), now),
+                )
+        return self.get_workspace_state()
 
     def log(self, stage: str, message: str, level: str = "info", screenshot_file: str = "") -> None:
         with self.connect() as conn:

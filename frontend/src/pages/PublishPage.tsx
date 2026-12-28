@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { usePersistedState } from '../hooks/usePersistedState';
 import type { Platform, PublicationItem, VideoItem } from '../types/api';
 import { formatDateShort, formatNum, platformLabel, statusLabel } from '../utils/format';
 
@@ -34,14 +35,14 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   const [publishing, setPublishing] = useState(false);
   const [verifying, setVerifying] = useState(false);
 
-  const [mode, setMode] = useState<'auto' | 'playwright_live' | 'sandbox' | 'webhook'>('auto');
-  const [selectedPlatforms, setSelectedPlatforms] = useState<Platform[]>(['tiktok', 'instagram', 'youtube']);
-  const [selectedVideoId, setSelectedVideoId] = useState<string>('all');
-  const [stopBeforePublish, setStopBeforePublish] = useState(true);
-  const [allowComments, setAllowComments] = useState(true);
-  const [allowDuet, setAllowDuet] = useState(true);
-  const [allowStitch, setAllowStitch] = useState(true);
-  const [tiktokBoostTag, setTiktokBoostTag] = useState('#CreatorSearchInsights');
+  const [mode, setMode] = usePersistedState<'auto' | 'playwright_live' | 'sandbox' | 'webhook'>('pub_mode', 'auto');
+  const [selectedPlatforms, setSelectedPlatforms] = usePersistedState<Platform[]>('pub_platforms', ['tiktok', 'instagram', 'youtube']);
+  const [selectedVideoId, setSelectedVideoId] = usePersistedState<string>('pub_video_id', 'all');
+  const [stopBeforePublish, setStopBeforePublish] = usePersistedState('pub_stop_before', true);
+  const [allowComments, setAllowComments] = usePersistedState('pub_allow_comments', true);
+  const [allowDuet, setAllowDuet] = usePersistedState('pub_allow_duet', true);
+  const [allowStitch, setAllowStitch] = usePersistedState('pub_allow_stitch', true);
+  const [tiktokBoostTag, setTiktokBoostTag] = usePersistedState('pub_tt_boost', '#CreatorSearchInsights');
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editUrl, setEditUrl] = useState('');

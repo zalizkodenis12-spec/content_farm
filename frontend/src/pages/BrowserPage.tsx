@@ -13,6 +13,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { usePersistedState } from '../hooks/usePersistedState';
 import type { BrowserStatusResponse } from '../types/api';
 import { formatDateShort } from '../utils/format';
 
@@ -32,9 +33,10 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
   const [status, setStatus] = useState<BrowserStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [liveShot, setLiveShot] = useState<string | null>(null);
-  const [customUrl, setCustomUrl] = useState('https://www.tiktok.com/tiktokstudio/upload');
-  const [flowPrompt, setFlowPrompt] = useState(
+  const [liveShot, setLiveShot] = usePersistedState<string | null>('browser_last_shot', null);
+  const [customUrl, setCustomUrl] = usePersistedState('browser_custom_url', 'https://www.tiktok.com/tiktokstudio/upload');
+  const [flowPrompt, setFlowPrompt] = usePersistedState(
+    'browser_flow_prompt',
     'Спокойный анимационный стиль, мягкий утренний свет, светло-зелёные тона природы, плавное движение камеры, 9:16 вертикальное видео про снятие тревоги за 20 секунд',
   );
 

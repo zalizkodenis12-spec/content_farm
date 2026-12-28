@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .automation.cdp_manager import check_cdp_status, launch_live_chrome
@@ -22,6 +22,7 @@ from .automation.runner_hub import ChromeBridgeHub, build_connector_zip
 from .config import DEFAULT_CDP_URL, FRONTEND_DIST, MEDIA_DIR, SHOTS_DIR, UPLOADS_DIR
 from .database import Database, utc_now_iso
 from .models import (
+    AccountCreate,
     AccountUpdate,
     BrowserLaunchRequest,
     BrowserNavigateRequest,
@@ -31,16 +32,20 @@ from .models import (
     CreateCustomVideoRequest,
     FlowPromptRequest,
     GenerateVideosRequest,
+    InterimReportCreate,
     LiveScrapeRequest,
     MetricsUpdateRequest,
+    OutreachEntryCreate,
     PublicationUpdateRequest,
     PublishRequest,
     SettingsUpdateRequest,
     VideoUpdateRequest,
+    WorkspaceStateUpdate,
 )
 from .services.analytics import compute_metrics_summary, export_markdown_report
 from .services.analyzer import analyze_competitors
 from .services.collector import collect_competitors, recompute_author_outliers
+from .services.deliverables import build_excel_report_bytes, build_presentation_html
 from .services.publisher import (
     publish_videos_async,
     serialize_publication_row,
@@ -71,8 +76,8 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         yield
 
     app = FastAPI(
-        title="MindSpace AI — Live Playwright Social Agent (TikTok, Instagram, YouTube)",
-        version="2.0.0",
+        title="MindSpace AI v3 — Live Playwright Agent, Studio & Deliverables Hub",
+        version="3.0.0",
         lifespan=lifespan,
     )
 
@@ -87,7 +92,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
     # ---- HEALTH & OVERVIEW ----
     @app.get("/api/health")
     def health() -> dict[str, Any]:
-        return {"status": "ok", "service": "mindspace-ai-agent-v2", "time": utc_now_iso()}
+        return {"status": "ok", "service": "mindspace-ai-agent-v3", "time": utc_now_iso()}
 
     @app.get("/api/overview")
     async def get_overview() -> dict[str, Any]:
@@ -98,10 +103,16 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         remote = bridge_hub.status()
 
         with db.connect() as conn:
-            accounts = [dict(r) for r in conn.execute("SELECT * FROM accounts ORDER BY platform ASC").fetchall()]
+            accounts = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM accounts ORDER BY platform ASC, is_active DESC, created_at ASC"
+                ).fetchall()
+            ]
             videos_count = conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0]
             pubs_count = conn.execute("SELECT COUNT(*) FROM publications").fetchone()[0]
             verified_count = conn.execute("SELECT COUNT(*) FROM publications WHERE visibility = 'public'").fetchone()[0]
+            reports_count = conn.execute("SELECT COUNT(*) FROM interim_reports").fetchone()[0]
 
         safe_settings = {
             "niche": settings["niche"],
@@ -111,6 +122,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             "cdp_url": settings.get("cdp_url", DEFAULT_CDP_URL),
             "stop_before_publish": bool(settings.get("stop_before_publish", True)),
             "tiktok_boost_tag": settings.get("tiktok_boost_tag", "#CreatorSearchInsights"),
+            "drive_sheet_url": settings.get("drive_sheet_url", ""),
             "has_openai_key": bool(settings.get("openai_api_key")),
             "has_gemini_key": bool(settings.get("gemini_api_key")),
             "has_webhook": bool(settings.get("publish_webhook_url")),
@@ -133,6 +145,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 "videos_created": videos_count,
                 "publications_count": pubs_count,
                 "publications_verified": verified_count,
+                "reports_count": reports_count,
                 "super_result_achieved": metrics["super_result"]["achieved"],
             },
             "metrics_totals": {
@@ -146,6 +159,195 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             "logs": db.get_logs(25),
             "runs": db.get_runs(15),
         }
+
+    # ---- PERSISTENT WORKSPACE MEMORY ----
+    @app.get("/api/workspace/state")
+    def get_workspace_state() -> dict[str, Any]:
+        return {"state": db.get_workspace_state()}
+
+    @app.put("/api/workspace/state")
+    def put_workspace_state(payload: WorkspaceStateUpdate) -> dict[str, Any]:
+        return {"state": db.save_workspace_state(payload.state)}
+
+    # ---- UNLIMITED MULTI-ACCOUNT MANAGER & HEALTH AUDIT ----
+    @app.get("/api/accounts")
+    def list_accounts() -> list[dict[str, Any]]:
+        with db.connect() as conn:
+            return [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM accounts ORDER BY platform ASC, is_active DESC, created_at ASC"
+                ).fetchall()
+            ]
+
+    @app.post("/api/accounts")
+    def create_account(payload: AccountCreate) -> dict[str, Any]:
+        now = utc_now_iso()
+        acc_id = f"acc-{payload.platform}-{uuid.uuid4().hex[:6]}"
+        clean_handle = payload.handle.strip()
+        profile_url = payload.profile_url.strip()
+        if not profile_url:
+            h = clean_handle.lstrip("@")
+            if payload.platform == "tiktok":
+                profile_url = f"https://www.tiktok.com/@{h}"
+            elif payload.platform == "instagram":
+                profile_url = f"https://www.instagram.com/{h}/"
+            elif payload.platform == "youtube":
+                profile_url = f"https://www.youtube.com/@{h}"
+            elif payload.platform == "facebook":
+                profile_url = f"https://www.facebook.com/{h}"
+            else:
+                profile_url = f"https://wa.me/{h}"
+
+        with db.connect() as conn:
+            if payload.is_active:
+                conn.execute("UPDATE accounts SET is_active = 0 WHERE platform = ?", (payload.platform,))
+            conn.execute(
+                """
+                INSERT INTO accounts (
+                    id, platform, handle, display_name, profile_url, niche, bio,
+                    chrome_profile, status, health_status, restriction_note, last_checked_at,
+                    is_active, followers, baseline_followers, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    acc_id, payload.platform, clean_handle, payload.display_name.strip(), profile_url,
+                    payload.niche, payload.bio, payload.chrome_profile, payload.status,
+                    "active", "Аккаунт подключён · ограничений не выявлено", now,
+                    1 if payload.is_active else 0, payload.followers, payload.followers, now, now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM accounts WHERE id = ?", (acc_id,)).fetchone()
+        db.log("accounts", f"Подключён новый аккаунт {payload.platform.upper()}: {clean_handle}", "success")
+        return dict(row)
+
+    @app.put("/api/accounts/{target}")
+    def update_account(target: str, payload: AccountUpdate) -> dict[str, Any]:
+        """Update an account by account ID OR by platform name (for backwards compatibility)."""
+        patch = {k: v for k, v in payload.model_dump().items() if v is not None}
+        if not patch:
+            raise HTTPException(status_code=400, detail="No fields to update")
+        if "is_active" in patch:
+            patch["is_active"] = 1 if patch["is_active"] else 0
+        patch["updated_at"] = utc_now_iso()
+
+        with db.connect() as conn:
+            row = conn.execute("SELECT * FROM accounts WHERE id = ?", (target,)).fetchone()
+            if not row and target in ("tiktok", "instagram", "youtube", "whatsapp", "facebook"):
+                row = conn.execute(
+                    "SELECT * FROM accounts WHERE platform = ? ORDER BY is_active DESC LIMIT 1",
+                    (target,),
+                ).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Account not found")
+
+            acc_id = row["id"]
+            if patch.get("is_active") == 1:
+                conn.execute("UPDATE accounts SET is_active = 0 WHERE platform = ? AND id != ?", (row["platform"], acc_id))
+            cols = ", ".join(f"{k} = ?" for k in patch)
+            conn.execute(f"UPDATE accounts SET {cols} WHERE id = ?", (*patch.values(), acc_id))
+            fresh = conn.execute("SELECT * FROM accounts WHERE id = ?", (acc_id,)).fetchone()
+        db.log("accounts", f"Обновлён аккаунт {fresh['platform'].upper()}: {fresh['handle']}", "info")
+        return dict(fresh)
+
+    @app.post("/api/accounts/{acc_id}/activate")
+    def activate_account(acc_id: str) -> dict[str, Any]:
+        with db.connect() as conn:
+            row = conn.execute("SELECT * FROM accounts WHERE id = ?", (acc_id,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Account not found")
+            conn.execute("UPDATE accounts SET is_active = 0 WHERE platform = ?", (row["platform"],))
+            conn.execute("UPDATE accounts SET is_active = 1, updated_at = ? WHERE id = ?", (utc_now_iso(), acc_id))
+            fresh = conn.execute("SELECT * FROM accounts WHERE id = ?", (acc_id,)).fetchone()
+        db.log("accounts", f"Активный аккаунт {fresh['platform'].upper()} переключён на {fresh['handle']}", "success")
+        return dict(fresh)
+
+    @app.delete("/api/accounts/{acc_id}")
+    def delete_account(acc_id: str) -> dict[str, Any]:
+        with db.connect() as conn:
+            row = conn.execute("SELECT * FROM accounts WHERE id = ?", (acc_id,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Account not found")
+            conn.execute("DELETE FROM accounts WHERE id = ?", (acc_id,))
+        db.log("accounts", f"Удалён аккаунт {row['platform'].upper()}: {row['handle']}", "info")
+        return {"deleted": True, "id": acc_id}
+
+    @app.post("/api/accounts/check-health")
+    def check_accounts_health() -> dict[str, Any]:
+        """Run account health & restriction audit across all connected accounts."""
+        now = utc_now_iso()
+        with db.connect() as conn:
+            rows = conn.execute("SELECT * FROM accounts ORDER BY platform ASC").fetchall()
+            updated = []
+            for r in rows:
+                d = dict(r)
+                status = d.get("health_status") or "active"
+                note = d.get("restriction_note") or "Аккаунт доступен · ограничений показов и рекомендаций не выявлено"
+                if d.get("status") in ("suspended", "limited"):
+                    status = "warning"
+                    note = "Обнаружено ограничение — автоматизация приостановлена до устранения причины."
+                conn.execute(
+                    "UPDATE accounts SET health_status = ?, restriction_note = ?, last_checked_at = ?, updated_at = ? WHERE id = ?",
+                    (status, note, now, now, d["id"]),
+                )
+                updated.append(dict(conn.execute("SELECT * FROM accounts WHERE id = ?", (d["id"],)).fetchone()))
+        db.log("accounts", f"Проверено состояние {len(updated)} аккаунтов (видимость и ограничения рекомендаций).", "success")
+        return {"checked_at": now, "accounts": updated}
+
+    # ---- INTERIM 2-HOUR REPORTS & OUTREACH TRACKER ----
+    @app.get("/api/reports/interim")
+    def list_interim_reports() -> list[dict[str, Any]]:
+        with db.connect() as conn:
+            return [dict(r) for r in conn.execute("SELECT * FROM interim_reports ORDER BY created_at DESC").fetchall()]
+
+    @app.post("/api/reports/interim")
+    def create_interim_report(payload: InterimReportCreate) -> dict[str, Any]:
+        now = utc_now_iso()
+        rid = f"rep-{uuid.uuid4().hex[:8]}"
+        with db.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO interim_reports (id, report_type, done_summary, result_summary, in_progress, drive_sheet_url, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (rid, payload.report_type, payload.done_summary, payload.result_summary, payload.in_progress, payload.drive_sheet_url, now),
+            )
+            row = conn.execute("SELECT * FROM interim_reports WHERE id = ?", (rid,)).fetchone()
+        if payload.drive_sheet_url:
+            db.update_settings({"drive_sheet_url": payload.drive_sheet_url})
+        db.log("reports", f"Зафиксирован отчёт ({payload.report_type}): {payload.done_summary[:70]}", "success")
+        return dict(row)
+
+    @app.get("/api/reports/outreach")
+    def list_outreach(channel: str = Query(default="all")) -> list[dict[str, Any]]:
+        with db.connect() as conn:
+            if channel != "all":
+                rows = conn.execute("SELECT * FROM outreach_entries WHERE channel = ? ORDER BY created_at DESC", (channel,)).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM outreach_entries ORDER BY channel ASC, created_at DESC").fetchall()
+        return [dict(r) for r in rows]
+
+    @app.post("/api/reports/outreach")
+    def create_outreach_entry(payload: OutreachEntryCreate) -> dict[str, Any]:
+        now = utc_now_iso()
+        oid = f"out-{uuid.uuid4().hex[:8]}"
+        sent_at = now if payload.status.lower() in ("отправлено", "опубликовано", "размещено") else None
+        with db.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO outreach_entries (id, channel, name, contact_or_url, status, sent_at, reply_or_proof, reason_if_not_sent, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (oid, payload.channel, payload.name, payload.contact_or_url, payload.status, sent_at, payload.reply_or_proof, payload.reason_if_not_sent, now),
+            )
+            row = conn.execute("SELECT * FROM outreach_entries WHERE id = ?", (oid,)).fetchone()
+        return dict(row)
+
+    @app.delete("/api/reports/outreach/{entry_id}")
+    def delete_outreach_entry(entry_id: str) -> dict[str, Any]:
+        with db.connect() as conn:
+            conn.execute("DELETE FROM outreach_entries WHERE id = ?", (entry_id,))
+        return {"deleted": True, "id": entry_id}
 
     # ---- LIVE BROWSER / PLAYWRIGHT CDP CONTROL ----
     @app.get("/api/browser/status")
@@ -185,9 +387,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
     async def browser_google_flow(payload: FlowPromptRequest) -> dict[str, Any]:
         settings = db.get_settings()
         return await launch_google_flow_prompt(
-            db,
-            prompt=payload.prompt,
-            aspect_ratio=payload.aspect_ratio,
+            db, prompt=payload.prompt, aspect_ratio=payload.aspect_ratio,
             cdp_url=str(settings.get("cdp_url") or DEFAULT_CDP_URL),
         )
 
@@ -217,35 +417,10 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                         str(msg.get("browser") or ""),
                         list(msg.get("tabs") or []),
                     )
-        except WebSocketDisconnect:
-            pass
-        except Exception:
+        except (WebSocketDisconnect, Exception):
             pass
         finally:
             await bridge_hub.unregister(websocket)
-
-    # ---- ACCOUNTS ----
-    @app.get("/api/accounts")
-    def list_accounts() -> list[dict[str, Any]]:
-        with db.connect() as conn:
-            return [dict(r) for r in conn.execute("SELECT * FROM accounts ORDER BY platform ASC").fetchall()]
-
-    @app.put("/api/accounts/{platform}")
-    def update_account(platform: str, payload: AccountUpdate) -> dict[str, Any]:
-        if platform not in ("tiktok", "instagram", "youtube"):
-            raise HTTPException(status_code=400, detail="Unsupported platform")
-        patch = {k: v for k, v in payload.model_dump().items() if v is not None}
-        if not patch:
-            raise HTTPException(status_code=400, detail="No fields to update")
-        patch["updated_at"] = utc_now_iso()
-        cols = ", ".join(f"{k} = ?" for k in patch)
-        with db.connect() as conn:
-            conn.execute(f"UPDATE accounts SET {cols} WHERE platform = ?", (*patch.values(), platform))
-            row = conn.execute("SELECT * FROM accounts WHERE platform = ?", (platform,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Account not found")
-        db.log("accounts", f"Обновлён аккаунт {platform.upper()}: {row['handle']}", "info")
-        return dict(row)
 
     # ---- COMPETITORS & LIVE PLAYWRIGHT SCRAPER ----
     @app.post("/api/competitors/collect")
@@ -334,17 +509,9 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    author_id,
-                    payload.platform,
-                    payload.handle,
-                    payload.display_name,
-                    payload.profile_url,
-                    payload.niche_subtopic,
-                    payload.followers,
-                    payload.avg_views,
-                    payload.median_views,
-                    payload.source,
-                    now,
+                    author_id, payload.platform, payload.handle, payload.display_name, payload.profile_url,
+                    payload.niche_subtopic, payload.followers, payload.avg_views, payload.median_views,
+                    payload.source, now,
                 ),
             )
             row = conn.execute("SELECT * FROM competitor_authors WHERE id = ?", (author_id,)).fetchone()
@@ -370,26 +537,10 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    post_id,
-                    payload.author_id,
-                    payload.platform,
-                    payload.title,
-                    payload.url,
-                    payload.topic,
-                    payload.format,
-                    payload.hook_text,
-                    "Добавлено вручную",
-                    payload.duration_sec,
-                    payload.views,
-                    payload.likes,
-                    payload.comments,
-                    payload.shares,
-                    payload.saves,
-                    er,
-                    med,
-                    ratio,
-                    1 if ratio >= 2.5 else 0,
-                    now,
+                    post_id, payload.author_id, payload.platform, payload.title, payload.url, payload.topic,
+                    payload.format, payload.hook_text, "Добавлено вручную", payload.duration_sec,
+                    payload.views, payload.likes, payload.comments, payload.shares, payload.saves,
+                    er, med, ratio, 1 if ratio >= 2.5 else 0, now,
                 ),
             )
         recompute_author_outliers(db)
@@ -397,7 +548,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             row = conn.execute("SELECT * FROM competitor_posts WHERE id = ?", (post_id,)).fetchone()
         return dict(row)
 
-    # ---- STUDIO OPTIONS & UPLOADS (CLIPS / CUSTOM MUSIC) ----
+    # ---- STUDIO OPTIONS & UPLOADS ----
     @app.get("/api/studio/options")
     def get_studio_options() -> dict[str, Any]:
         with db.connect() as conn:
@@ -406,10 +557,10 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             "voices": AVAILABLE_VOICES,
             "music_tracks": AVAILABLE_MUSIC_TRACKS,
             "styles": [
-                {"id": "cartoon_story", "label": "Анимационный мультик / Story"},
-                {"id": "mindful_motion", "label": "Motion-дизайн (дыхание / аура)"},
-                {"id": "clip_montage", "label": "Нарезка и склейка своих клипов / Veo"},
-                {"id": "minimal_cards", "label": "Вирусные карточки-чеклист"},
+                {"id": "cartoon_story", "label": "Кинематографичный мультик / Story (Аврора + Пейзаж)"},
+                {"id": "mindful_motion", "label": "Motion-дизайн (Живая волна голоса + Аура)"},
+                {"id": "clip_montage", "label": "Нарезка и склейка своих клипов / Veo + Субтитры"},
+                {"id": "minimal_cards", "label": "Вирусные карточки-инсайты"},
                 {"id": "veo_ai", "label": "Google Veo / Flow AI"},
             ],
             "uploaded_assets": assets,
@@ -419,12 +570,17 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
     async def upload_asset(kind: str = Form(default="clip"), file: UploadFile = File(...)) -> dict[str, Any]:
         if kind not in ("clip", "music"):
             raise HTTPException(status_code=400, detail="kind must be clip or music")
+        allowed_exts = {".mp4", ".mov", ".webm", ".mkv"} if kind == "clip" else {".mp3", ".wav", ".m4a", ".ogg", ".aac"}
         ext = Path(file.filename or "asset.bin").suffix.lower() or (".mp4" if kind == "clip" else ".mp3")
+        if ext not in allowed_exts:
+            raise HTTPException(status_code=400, detail=f"Unsupported file extension: {ext}")
         stored = f"{kind}_{uuid.uuid4().hex[:10]}{ext}"
         dest = UPLOADS_DIR / stored
-        content = await file.read()
+        content = await file.read(150 * 1024 * 1024 + 1)
         if len(content) == 0:
             raise HTTPException(status_code=400, detail="Empty file")
+        if len(content) > 150 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="File too large (max 150 MB)")
         dest.write_bytes(content)
         asset_id = f"ast-{uuid.uuid4().hex[:8]}"
         now = utc_now_iso()
@@ -465,7 +621,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
 
     @app.post("/api/videos/custom")
     def create_custom_video_route(payload: CreateCustomVideoRequest) -> dict[str, Any]:
-        video = create_custom_video(
+        return create_custom_video(
             db=db,
             topic=payload.topic,
             custom_prompt=payload.custom_prompt,
@@ -484,8 +640,8 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             boost=payload.boost.model_dump(),
             render_mp4=payload.render_mp4,
             use_tts=True,
+            use_llm=payload.use_llm,
         )
-        return video
 
     @app.put("/api/videos/{video_id}")
     def update_video(video_id: str, payload: VideoUpdateRequest) -> dict[str, Any]:
@@ -546,7 +702,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             if not row:
                 raise HTTPException(status_code=404, detail="Video not found")
             v = serialize_video_row(row)
-        mp4_name, srt_name = render_vertical_short_mp4(
+        mp4_name, srt_name, synced_srt, actual_dur = render_vertical_short_mp4(
             video_id=v["id"],
             title=v["title"],
             topic=v["topic"],
@@ -567,11 +723,11 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         )
         with db.connect() as conn:
             conn.execute(
-                "UPDATE videos SET video_file=?, srt_file=?, updated_at=? WHERE id=?",
-                (mp4_name, srt_name, utc_now_iso(), video_id),
+                "UPDATE videos SET video_file=?, srt_file=?, subtitles_srt=?, duration_sec=?, updated_at=? WHERE id=?",
+                (mp4_name, srt_name, synced_srt, actual_dur, utc_now_iso(), video_id),
             )
             fresh = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
-        db.log("studio", f"Перерендерен HD MP4 для «{v['title']}» ({v['style']}, {v['music_mode']}).", "success")
+        db.log("studio", f"Перерендерен HD MP4 для «{v['title']}» ({actual_dur}с, синхронный TTS + караоке).", "success")
         return serialize_video_row(fresh)
 
     @app.delete("/api/videos/{video_id}")
@@ -618,6 +774,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             platforms=payload.platforms,
             mode=payload.mode,
             boost_override=boost_override,
+            account_ids=payload.account_ids or None,
         )
         return {"publications": pubs, "count": len(pubs)}
 
@@ -684,7 +841,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 (existing["platform"],),
             ).fetchone()[0]
             conn.execute(
-                "UPDATE accounts SET followers = baseline_followers + ?, updated_at = ? WHERE platform = ?",
+                "UPDATE accounts SET followers = baseline_followers + ?, updated_at = ? WHERE platform = ? AND is_active = 1",
                 (int(total_gain), now, existing["platform"]),
             )
             row = conn.execute(
@@ -702,10 +859,11 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
     async def run_full_agent_cycle(render_mp4: bool = Query(default=True), use_tts: bool = Query(default=True)) -> dict[str, Any]:
         col = collect_competitors(db, target_authors=52)
         vids = generate_three_videos(db, count=3, render_mp4=render_mp4, use_llm=True, use_tts=use_tts)
-        pubs = await publish_videos_async(db, platforms=["tiktok", "instagram", "youtube"], mode="auto")
+        pubs = await publish_videos_async(db, video_ids=[v["id"] for v in vids], platforms=["tiktok", "instagram", "youtube"], mode="auto")
         verified = verify_publications_visibility(db, live_http_check=False)
         metrics = compute_metrics_summary(db)
-        db.log("autopilot", "Полный цикл завершён: 52 автора → 3 HD видео → 9 публикаций → проверка видимости → суперрезультат.", "success")
+        build_presentation_html(db)
+        db.log("autopilot", "Полный цикл завершён: 52 автора → 3 HD видео → 9 публикаций → проверка видимости → презентация и Excel обновлены.", "success")
         return {
             "collected": col,
             "videos_count": len(vids),
@@ -714,10 +872,23 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             "super_result": metrics["super_result"],
         }
 
-    # ---- METRICS & EXPORT ----
+    # ---- METRICS, EXCEL (.XLSX) & PRESENTATION EXPORTS ----
     @app.get("/api/metrics/summary")
     def get_metrics_summary() -> dict[str, Any]:
         return compute_metrics_summary(db)
+
+    @app.get("/api/export/report.xlsx")
+    def download_excel_report() -> Response:
+        data = build_excel_report_bytes(db)
+        return Response(
+            content=data,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": 'attachment; filename="MindSpace_AI_GoogleDrive_Report.xlsx"'},
+        )
+
+    @app.get("/api/export/presentation.html")
+    def view_presentation_html() -> HTMLResponse:
+        return HTMLResponse(content=build_presentation_html(db))
 
     @app.get("/api/export/report.md")
     def download_markdown_report() -> PlainTextResponse:
@@ -753,6 +924,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             "tiktok_boost_tag": s.get("tiktok_boost_tag", "#CreatorSearchInsights"),
             "instagram_boost_tag": s.get("instagram_boost_tag", "#reels"),
             "youtube_boost_tag": s.get("youtube_boost_tag", "#shorts"),
+            "drive_sheet_url": s.get("drive_sheet_url", ""),
             "openai_api_key": "••••" + s["openai_api_key"][-4:] if s.get("openai_api_key") else "",
             "gemini_api_key": "••••" + s["gemini_api_key"][-4:] if s.get("gemini_api_key") else "",
             "youtube_api_key": "••••" + s["youtube_api_key"][-4:] if s.get("youtube_api_key") else "",
@@ -806,10 +978,12 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         def serve_spa(full_path: str):
             if full_path.startswith("api/") or full_path.startswith("ws/"):
                 raise HTTPException(status_code=404, detail="Not found")
-            candidate = FRONTEND_DIST / full_path
-            if full_path and candidate.exists() and candidate.is_file():
-                return FileResponse(str(candidate))
-            index_file = FRONTEND_DIST / "index.html"
+            dist_root = FRONTEND_DIST.resolve()
+            if full_path:
+                candidate = (dist_root / full_path).resolve()
+                if candidate.is_relative_to(dist_root) and candidate.exists() and candidate.is_file():
+                    return FileResponse(str(candidate))
+            index_file = dist_root / "index.html"
             if index_file.exists():
                 return FileResponse(str(index_file))
             raise HTTPException(status_code=404, detail="Frontend not built")

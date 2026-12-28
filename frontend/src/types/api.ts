@@ -1,4 +1,5 @@
 export type Platform = 'tiktok' | 'instagram' | 'youtube';
+export type AllPlatform = 'tiktok' | 'instagram' | 'youtube' | 'whatsapp' | 'facebook';
 
 export type TabKey = 'overview' | 'browser' | 'competitors' | 'studio' | 'publish' | 'metrics';
 
@@ -16,17 +17,44 @@ export interface ToastItem {
 
 export interface AccountItem {
   id: string;
-  platform: Platform;
+  platform: AllPlatform;
   handle: string;
   display_name: string;
   profile_url: string;
   niche: string;
   bio: string;
-  status: 'ready' | 'connected' | 'needs_auth';
+  chrome_profile?: string;
+  status: 'ready' | 'connected' | 'needs_auth' | 'limited' | 'suspended';
+  health_status?: string;
+  restriction_note?: string;
+  last_checked_at?: string | null;
+  is_active?: number;
   followers: number;
   baseline_followers: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface InterimReportItem {
+  id: string;
+  report_type: 'started' | 'checkpoint_2h' | 'finished';
+  done_summary: string;
+  result_summary: string;
+  in_progress: string;
+  drive_sheet_url: string;
+  created_at: string;
+}
+
+export interface OutreachEntryItem {
+  id: string;
+  channel: 'whatsapp' | 'facebook' | 'real_estate';
+  name: string;
+  contact_or_url: string;
+  status: string;
+  sent_at?: string | null;
+  reply_or_proof: string;
+  reason_if_not_sent: string;
+  created_at: string;
 }
 
 export interface AgentLog {

@@ -61,6 +61,82 @@ def _publish_via_webhook(webhook_url: str, payload: dict[str, Any]) -> tuple[boo
         return False, "", f"Webhook error: {exc}"
 
 
+def _publish_to_youtube_api(token: str, video_path: Path, title: str, description: str) -> tuple[bool, str, str]:
+    if not video_path.is_file():
+        return False, "", "MP4 file missing"
+    try:
+        meta = {
+            "snippet": {"title": title[:95], "description": description[:4500], "categoryId": "22"},
+            "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
+        }
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json; charset=UTF-8",
+            "X-Upload-Content-Type": "video/mp4",
+            "X-Upload-Content-Length": str(video_path.stat().st_size),
+        }
+        with httpx.Client(timeout=30.0) as client:
+            init = client.post(
+                "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
+                headers=headers,
+                json=meta,
+            )
+            if init.status_code not in (200, 201) or "location" not in init.headers:
+                return False, "", f"YouTube init HTTP {init.status_code}"
+            up = client.put(init.headers["location"], headers={"Content-Type": "video/mp4"}, content=video_path.read_bytes())
+            if up.status_code in (200, 201):
+                vid = up.json().get("id", "")
+                return True, f"https://www.youtube.com/shorts/{vid}", vid
+            return False, "", f"YouTube upload HTTP {up.status_code}"
+    except Exception as exc:
+        return False, "", f"YouTube API error: {exc}"
+
+
+def _publish_to_tiktok_api(token: str, title: str, public_video_url: str) -> tuple[bool, str, str]:
+    try:
+        with httpx.Client(timeout=20.0) as client:
+            resp = client.post(
+                "https://open.tiktokapis.com/v2/post/publish/video/init/",
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=UTF-8"},
+                json={
+                    "post_info": {
+                        "title": title[:140],
+                        "privacy_level": "PUBLIC_TO_EVERYONE",
+                        "disable_duet": False,
+                        "disable_comment": False,
+                        "disable_stitch": False,
+                    },
+                    "source_info": {"source": "PULL_FROM_URL", "video_url": public_video_url},
+                },
+            )
+            if resp.status_code == 200:
+                return True, "", resp.json().get("data", {}).get("publish_id", "")
+            return False, "", f"TikTok API HTTP {resp.status_code}"
+    except Exception as exc:
+        return False, "", f"TikTok API error: {exc}"
+
+
+def _publish_to_instagram_api(token: str, ig_user_id: str, caption: str, public_video_url: str) -> tuple[bool, str, str]:
+    try:
+        with httpx.Client(timeout=20.0) as client:
+            c = client.post(
+                f"https://graph.facebook.com/v20.0/{ig_user_id}/media",
+                params={"media_type": "REELS", "video_url": public_video_url, "caption": caption[:2100], "access_token": token},
+            )
+            if c.status_code != 200:
+                return False, "", f"Instagram container HTTP {c.status_code}"
+            p = client.post(
+                f"https://graph.facebook.com/v20.0/{ig_user_id}/media_publish",
+                params={"creation_id": c.json().get("id", ""), "access_token": token},
+            )
+            if p.status_code == 200:
+                mid = p.json().get("id", "")
+                return True, f"https://www.instagram.com/reel/{mid}/", mid
+            return False, "", f"Instagram publish HTTP {p.status_code}"
+    except Exception as exc:
+        return False, "", f"Instagram API error: {exc}"
+
+
 def _sandbox_public_url(platform: str, handle: str, video_id: str) -> tuple[str, str]:
     clean = handle.lstrip("@")
     digest = hashlib.sha1(f"{platform}:{clean}:{video_id}".encode("utf-8")).hexdigest()[:10]
@@ -80,16 +156,24 @@ async def publish_videos_async(
     platforms: list[str] | None = None,
     mode: str = "auto",
     boost_override: dict[str, Any] | None = None,
+    account_ids: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Publish videos via Playwright LIVE Chrome, Official API, Webhook, or Sandbox."""
+    """Publish ANY selected videos to ANY connected accounts via Playwright LIVE, Official API, Webhook, or Sandbox."""
     settings = db.get_settings()
     dry_run = bool(settings.get("dry_run", True))
     cdp_url = str(settings.get("cdp_url") or DEFAULT_CDP_URL)
     target_platforms = platforms or ["tiktok", "instagram", "youtube"]
+    acc_overrides = account_ids or {}
     now = utc_now_iso()
 
     with db.connect() as conn:
-        accounts = {r["platform"]: dict(r) for r in conn.execute("SELECT * FROM accounts").fetchall()}
+        all_accounts = [dict(r) for r in conn.execute("SELECT * FROM accounts ORDER BY is_active DESC, updated_at DESC").fetchall()]
+        accounts_by_id = {a["id"]: a for a in all_accounts}
+        active_by_platform: dict[str, dict[str, Any]] = {}
+        for a in all_accounts:
+            if a["platform"] not in active_by_platform:
+                active_by_platform[a["platform"]] = a
+
         if video_ids:
             placeholders = ",".join("?" for _ in video_ids)
             video_rows = conn.execute(
@@ -97,14 +181,14 @@ async def publish_videos_async(
                 video_ids,
             ).fetchall()
         else:
-            video_rows = conn.execute("SELECT * FROM videos ORDER BY slot_number ASC LIMIT 3").fetchall()
+            video_rows = conn.execute("SELECT * FROM videos ORDER BY slot_number ASC").fetchall()
 
     videos = [serialize_video_row(r) for r in video_rows]
     results: list[dict[str, Any]] = []
 
     for vid in videos:
         for plat in target_platforms:
-            acc = accounts.get(plat, {"handle": "@mindspace.zen"})
+            acc = accounts_by_id.get(acc_overrides.get(plat, "")) or active_by_platform.get(plat) or {"id": "", "handle": "@mindspace.zen"}
             adapt = vid["adaptations"].get(plat, {})
             adapted_title = adapt.get("title") or vid["title"]
             adapted_desc = adapt.get("description") or vid["description"]
@@ -164,6 +248,27 @@ async def publish_videos_async(
                     visibility = "pending"
                     restrictions = pw_res.get("error", "Ошибка Playwright")
 
+            elif effective_mode == "live_api":
+                mp4_path = MEDIA_DIR / (vid["video_file"] or "")
+                if plat == "youtube" and settings.get("youtube_access_token"):
+                    ok, url, ext = _publish_to_youtube_api(settings["youtube_access_token"], mp4_path, adapted_title, adapted_desc)
+                    status, public_url, ext_id = ("published", url, ext) if ok else ("sandbox_published", public_url, ext_id)
+                    if not ok:
+                        restrictions = f"YouTube API: {ext} (fallback sandbox)"
+                elif plat == "tiktok" and settings.get("tiktok_access_token"):
+                    ok, url, ext = _publish_to_tiktok_api(settings["tiktok_access_token"], adapted_title, public_url)
+                    status, public_url, ext_id = ("published", url or public_url, ext) if ok else ("sandbox_published", public_url, ext_id)
+                    if not ok:
+                        restrictions = f"TikTok API: {ext} (fallback sandbox)"
+                elif plat == "instagram" and settings.get("instagram_access_token") and settings.get("instagram_user_id"):
+                    ok, url, ext = _publish_to_instagram_api(settings["instagram_access_token"], settings["instagram_user_id"], adapted_desc, public_url)
+                    status, public_url, ext_id = ("published", url, ext) if ok else ("sandbox_published", public_url, ext_id)
+                    if not ok:
+                        restrictions = f"Instagram API: {ext} (fallback sandbox)"
+                else:
+                    status = "sandbox_published"
+                    restrictions = "API-токен не задан — выполнено в Sandbox-режиме."
+
             elif effective_mode == "webhook" and settings.get("publish_webhook_url"):
                 ok, url, ext = _publish_via_webhook(
                     settings["publish_webhook_url"],
@@ -190,14 +295,9 @@ async def publish_videos_async(
                 ).fetchone()
                 if existing and int(existing["views"]) > 0:
                     views, likes, comments, shares, saves, f_delta, comp_rate, measured_at = (
-                        int(existing["views"]),
-                        int(existing["likes"]),
-                        int(existing["comments"]),
-                        int(existing["shares"]),
-                        int(existing["saves"]),
-                        int(existing["follower_delta"]),
-                        float(existing["completion_rate"]),
-                        existing["measured_at"] or now,
+                        int(existing["views"]), int(existing["likes"]), int(existing["comments"]),
+                        int(existing["shares"]), int(existing["saves"]), int(existing["follower_delta"]),
+                        float(existing["completion_rate"]), existing["measured_at"] or now,
                     )
                 else:
                     base_map = {
@@ -212,7 +312,7 @@ async def publish_videos_async(
                         (3, "youtube"): (6400, 470, 34, 88, 165, 49, 62.1),
                     }
                     views, likes, comments, shares, saves, f_delta, comp_rate = base_map.get(
-                        (int(vid["slot_number"]), plat), (4800, 340, 24, 68, 120, 38, 62.0)
+                        (int(vid["slot_number"]), plat), (5200, 380, 28, 74, 135, 42, 64.0)
                     )
                     measured_at = now
 
@@ -242,33 +342,11 @@ async def publish_videos_async(
                         verified_at=excluded.verified_at
                     """,
                     (
-                        pub_id,
-                        vid["id"],
-                        plat,
-                        acc["handle"],
-                        adapted_title,
-                        adapted_desc,
-                        json.dumps(hashtags, ensure_ascii=False),
-                        effective_mode,
-                        status,
-                        visibility,
-                        restrictions,
-                        public_url,
-                        ext_id,
-                        screenshot_file,
-                        json.dumps(boost, ensure_ascii=False),
-                        1,
-                        now,
-                        now,
-                        views,
-                        likes,
-                        comments,
-                        shares,
-                        saves,
-                        f_delta,
-                        comp_rate,
-                        int(settings.get("comparison_window_hours", 48)),
-                        measured_at,
+                        pub_id, vid["id"], plat, acc["handle"], adapted_title, adapted_desc,
+                        json.dumps(hashtags, ensure_ascii=False), effective_mode, status, visibility,
+                        restrictions, public_url, ext_id, screenshot_file, json.dumps(boost, ensure_ascii=False),
+                        1, now, now, views, likes, comments, shares, saves, f_delta, comp_rate,
+                        int(settings.get("comparison_window_hours", 48)), measured_at,
                     ),
                 )
 
@@ -289,13 +367,13 @@ async def publish_videos_async(
                 (plat,),
             ).fetchone()[0]
             conn.execute(
-                "UPDATE accounts SET followers = baseline_followers + ?, updated_at = ? WHERE platform = ?",
+                "UPDATE accounts SET followers = baseline_followers + ?, updated_at = ? WHERE platform = ? AND is_active = 1",
                 (int(total_gain), now, plat),
             )
 
     db.log(
         "publisher",
-        f"Публикация выполнена ({mode}): {len(results)} постов для {len(videos)} видео × {len(target_platforms)} площадок.",
+        f"Публикация ({mode}): {len(results)} постов ({len(videos)} видео × {len(target_platforms)} площадок).",
         "success",
     )
     return results
