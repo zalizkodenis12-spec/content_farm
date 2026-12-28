@@ -1,12 +1,15 @@
-/* MindSpaseAi — Manifest V3 Chrome Live Agent (WebSocket Bridge to MindSpaseAi Backend) */
+/* MindSpaseAi — Manifest V3 Chrome Live Agent (Smart Auto-Sleep: active ONLY when MindSpaseAi tab is open) */
 importScripts("default_server.js");
 
 let ws = null;
 let serverUrl = typeof DEFAULT_SERVER_URL !== "undefined" ? DEFAULT_SERVER_URL : "https://content-farm.onrender.com";
 let isConnected = false;
-let lastStatusText = "Инициализация...";
-let lastJobText = "Ожидание команд с сайта";
+let manualPaused = false;
+let appTabOpen = false;
+let lastStatusText = "Спит (откройте сайт MindSpaseAi)";
+let lastJobText = "0% нагрузки в фоне";
 let reconnectTimer = null;
+let reconnectAttempts = 0;
 let heartbeatTimer = null;
 
 function sleep(ms) {
@@ -24,14 +27,84 @@ function toWsUrl(httpUrl) {
   return normalizeServerUrl(httpUrl).replace(/^https:\/\//i, "wss://").replace(/^http:\/\//i, "ws://") + "/ws/runner";
 }
 
-function updateBadge(connected) {
-  isConnected = connected;
+function getTargetHost(httpUrl) {
   try {
-    chrome.action.setBadgeText({ text: connected ? "ON" : "..." });
-    chrome.action.setBadgeBackgroundColor({ color: connected ? "#32C374" : "#94C9AB" });
+    return new URL(normalizeServerUrl(httpUrl)).host.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+function isMindSpaseTabUrl(url) {
+  if (!url || !/^https?:\/\//i.test(url)) return false;
+  try {
+    const u = new URL(url);
+    const targetHost = getTargetHost(serverUrl);
+    return u.host.toLowerCase() === targetHost;
+  } catch {
+    return false;
+  }
+}
+
+async function hasOpenAppTab() {
+  try {
+    const tabs = await chrome.tabs.query({});
+    return tabs.some((t) => isMindSpaseTabUrl(t.url));
+  } catch {
+    return false;
+  }
+}
+
+function updateBadge(state) {
+  // state: "on" | "connecting" | "sleep"
+  isConnected = state === "on";
+  try {
+    if (state === "on") {
+      chrome.action.setBadgeText({ text: "ON" });
+      chrome.action.setBadgeBackgroundColor({ color: "#32C374" });
+    } else if (state === "connecting") {
+      chrome.action.setBadgeText({ text: "..." });
+      chrome.action.setBadgeBackgroundColor({ color: "#94C9AB" });
+    } else {
+      chrome.action.setBadgeText({ text: "" });
+    }
   } catch {
     // ignore
   }
+}
+
+function stopAllTimers() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+}
+
+function enterSleepMode(reasonText) {
+  stopAllTimers();
+  reconnectAttempts = 0;
+  try {
+    chrome.alarms.clear("mindspase_keepalive");
+  } catch {
+    // ignore
+  }
+  if (ws) {
+    try {
+      ws.onclose = null;
+      ws.onerror = null;
+      ws.close(1000, "idle_sleep");
+    } catch {
+      // ignore
+    }
+    ws = null;
+  }
+  lastStatusText = reasonText || "Спит — сайт MindSpaseAi не открыт";
+  lastJobText = "0% нагрузки в фоне";
+  updateBadge("sleep");
 }
 
 async function getOpenTabsSummary() {
@@ -51,6 +124,12 @@ async function getOpenTabsSummary() {
 
 async function sendHeartbeat() {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  const stillOpen = await hasOpenAppTab();
+  appTabOpen = stillOpen;
+  if (!stillOpen || manualPaused) {
+    enterSleepMode(manualPaused ? "На паузе (нажмите «Разбудить»)" : "Спит — сайт MindSpaseAi закрыт");
+    return;
+  }
   const tabs = await getOpenTabsSummary();
   ws.send(
     JSON.stringify({
@@ -443,24 +522,46 @@ async function handleJob(action, params) {
 
 function scheduleReconnect() {
   if (reconnectTimer) clearTimeout(reconnectTimer);
-  reconnectTimer = setTimeout(() => connectWs(), 5000);
+  if (manualPaused || !appTabOpen) return;
+  const delayMs = Math.min(30000, 8000 + reconnectAttempts * 6000);
+  reconnectAttempts += 1;
+  reconnectTimer = setTimeout(() => syncLifecycleAndConnect(), delayMs);
 }
 
-async function connectWs() {
+async function syncLifecycleAndConnect() {
   try {
-    const stored = await chrome.storage.local.get(["serverUrl"]);
+    const stored = await chrome.storage.local.get(["serverUrl", "manualPaused"]);
     if (stored.serverUrl) serverUrl = normalizeServerUrl(stored.serverUrl);
+    manualPaused = Boolean(stored.manualPaused);
   } catch {
     // ignore
+  }
+
+  if (manualPaused) {
+    enterSleepMode("На паузе (выключено вручную)");
+    return;
+  }
+
+  appTabOpen = await hasOpenAppTab();
+  if (!appTabOpen) {
+    enterSleepMode("Спит — сайт MindSpaseAi не открыт");
+    return;
   }
 
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
     return;
   }
 
+  // Ensure lightweight 1-minute keepalive ONLY while MindSpaseAi tab is open
+  try {
+    chrome.alarms.create("mindspase_keepalive", { periodInMinutes: 1.0 });
+  } catch {
+    // ignore
+  }
+
   const wsUrl = toWsUrl(serverUrl);
   lastStatusText = `Подключение к ${serverUrl}...`;
-  updateBadge(false);
+  updateBadge("connecting");
 
   try {
     ws = new WebSocket(wsUrl);
@@ -471,8 +572,10 @@ async function connectWs() {
   }
 
   ws.onopen = async () => {
-    lastStatusText = `Подключено к ${serverUrl}`;
-    updateBadge(true);
+    reconnectAttempts = 0;
+    lastStatusText = `Активно · ${serverUrl}`;
+    lastJobText = "Готово к командам";
+    updateBadge("on");
     const tabs = await getOpenTabsSummary();
     ws.send(
       JSON.stringify({
@@ -484,15 +587,15 @@ async function connectWs() {
       }),
     );
     if (heartbeatTimer) clearInterval(heartbeatTimer);
-    heartbeatTimer = setInterval(sendHeartbeat, 12000);
+    heartbeatTimer = setInterval(sendHeartbeat, 25000);
   };
 
   ws.onmessage = async (event) => {
     try {
       const msg = JSON.parse(event.data);
       if (msg.type === "ack") {
-        lastStatusText = `Подключено к ${serverUrl}`;
-        updateBadge(true);
+        lastStatusText = `Активно · ${serverUrl}`;
+        updateBadge("on");
       } else if (msg.type === "job") {
         const res = await handleJob(msg.action, msg.params || {});
         if (ws && ws.readyState === WebSocket.OPEN) {
@@ -505,83 +608,99 @@ async function connectWs() {
   };
 
   ws.onerror = () => {
-    lastStatusText = `Нет связи с ${serverUrl} — переподключение...`;
-    updateBadge(false);
+    lastStatusText = `Сервер недоступен — повтор...`;
+    updateBadge("connecting");
   };
 
   ws.onclose = () => {
     if (heartbeatTimer) clearInterval(heartbeatTimer);
-    lastStatusText = `Отключено от ${serverUrl} — повтор через 5с...`;
-    updateBadge(false);
     ws = null;
-    scheduleReconnect();
+    if (!appTabOpen || manualPaused) {
+      enterSleepMode(manualPaused ? "На паузе" : "Спит — сайт закрыт");
+    } else {
+      lastStatusText = `Переподключение...`;
+      updateBadge("connecting");
+      scheduleReconnect();
+    }
   };
 }
 
-// Keepalive alarm ensures Chrome MV3 service worker wakes up & stays connected
-chrome.alarms.create("mindspase_keepalive", { periodInMinutes: 0.4 });
+// Wake up ONLY when user opens/switches to MindSpaseAi tab, and go straight to sleep when closed!
+chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
+  if (changeInfo.url || changeInfo.status === "complete") {
+    if (isMindSpaseTabUrl(tab?.url)) {
+      syncLifecycleAndConnect();
+    }
+  }
+});
+
+chrome.tabs.onRemoved.addListener(() => {
+  setTimeout(async () => {
+    const open = await hasOpenAppTab();
+    appTabOpen = open;
+    if (!open) {
+      enterSleepMode("Спит — сайт MindSpaseAi закрыт");
+    }
+  }, 400);
+});
+
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "mindspase_keepalive") {
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-      connectWs();
-    } else {
-      sendHeartbeat();
-    }
+    syncLifecycleAndConnect();
   }
 });
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.storage.local.get(["serverUrl"], (res) => {
     if (!res.serverUrl) chrome.storage.local.set({ serverUrl });
-    connectWs();
+    syncLifecycleAndConnect();
   });
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  connectWs();
+  syncLifecycleAndConnect();
 });
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === "get_status") {
     sendResponse({
       connected: isConnected,
+      manualPaused,
+      appTabOpen,
       serverUrl,
       statusText: lastStatusText,
       jobText: lastJobText,
     });
     return true;
   }
+  if (msg.type === "toggle_pause") {
+    manualPaused = !manualPaused;
+    chrome.storage.local.set({ manualPaused }, () => {
+      syncLifecycleAndConnect();
+      sendResponse({ manualPaused });
+    });
+    return true;
+  }
   if (msg.type === "set_server") {
     serverUrl = normalizeServerUrl(msg.serverUrl);
-    chrome.storage.local.set({ serverUrl }, () => {
+    manualPaused = false;
+    chrome.storage.local.set({ serverUrl, manualPaused: false }, () => {
       if (ws) {
         try {
+          ws.onclose = null;
           ws.close();
         } catch {
           // ignore
         }
         ws = null;
       }
-      connectWs();
+      syncLifecycleAndConnect();
       sendResponse({ ok: true, serverUrl });
     });
-    return true;
-  }
-  if (msg.type === "reconnect") {
-    if (ws) {
-      try {
-        ws.close();
-      } catch {
-        // ignore
-      }
-      ws = null;
-    }
-    connectWs();
-    sendResponse({ ok: true });
     return true;
   }
   return false;
 });
 
-// Start immediately when Service Worker loads
-connectWs();
+// Check once on SW wake
+syncLifecycleAndConnect();
