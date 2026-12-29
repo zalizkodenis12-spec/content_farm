@@ -693,6 +693,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             "voices": AVAILABLE_VOICES,
             "music_tracks": AVAILABLE_MUSIC_TRACKS,
             "styles": [
+                {"id": "story_2d", "label": "2D-история (как тест.mp4 · товары / сторителлинг)"},
                 {"id": "cartoon_story", "label": "Анимационный Story (пейзаж + боке)"},
                 {"id": "mindful_motion", "label": "Motion-дизайн (живая волна голоса)"},
                 {"id": "clip_montage", "label": "Нарезка и склейка своих клипов / Veo"},

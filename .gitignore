@@ -15,6 +15,7 @@ data/chrome_agent_profile/
 data/app.db
 
 # Node / Frontend
+node_modules/
 frontend/node_modules/
 frontend/dist/
 

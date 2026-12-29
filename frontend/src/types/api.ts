@@ -2,7 +2,7 @@ export type Platform = 'tiktok' | 'instagram' | 'youtube';
 
 export type TabKey = 'overview' | 'browser' | 'competitors' | 'studio' | 'publish' | 'metrics';
 
-export type VideoStyle = 'cartoon_story' | 'mindful_motion' | 'clip_montage' | 'veo_ai' | 'minimal_cards';
+export type VideoStyle = 'story_2d' | 'cartoon_story' | 'mindful_motion' | 'clip_montage' | 'veo_ai' | 'minimal_cards';
 export type MusicMode = 'replace_builtin' | 'replace_custom' | 'keep_with_music' | 'voice_only' | 'muted_for_platform';
 export type SubtitleStyle = 'capcut_pop' | 'minimal_mint' | 'classic_card' | 'none';
 export type ResolutionMode = 'hd_720' | 'fhd_1080';

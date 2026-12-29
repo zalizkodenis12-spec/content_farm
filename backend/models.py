@@ -4,7 +4,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 Platform = Literal["tiktok", "instagram", "youtube"]
-VideoStyle = Literal["cartoon_story", "mindful_motion", "clip_montage", "veo_ai", "minimal_cards"]
+VideoStyle = Literal["story_2d", "cartoon_story", "mindful_motion", "clip_montage", "veo_ai", "minimal_cards"]
 MusicMode = Literal["replace_builtin", "replace_custom", "keep_with_music", "voice_only", "muted_for_platform"]
 SubtitleStyle = Literal["capcut_pop", "minimal_mint", "classic_card", "none"]
 ResolutionMode = Literal["hd_720", "fhd_1080"]

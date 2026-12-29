@@ -4,6 +4,7 @@ import asyncio
 import concurrent.futures
 import json
 import math
+import os
 import re
 import subprocess
 import textwrap
@@ -20,6 +21,7 @@ from PIL import Image, ImageDraw, ImageFont
 from ..config import MEDIA_DIR, UPLOADS_DIR
 from ..database import Database, utc_now_iso
 from .analyzer import analyze_competitors
+from .story_2d_renderer import render_story_2d_frame
 
 AVAILABLE_VOICES = [
     {"id": "ru-RU-DmitryNeural", "label": "Дмитрий (RU · глубокий спокойный мужской)"},
@@ -685,6 +687,7 @@ def render_vertical_short_mp4(
     resolution: str = "hd_720",
     source_clips: list[str] | None = None,
     use_tts: bool = True,
+    custom_prompt: str = "",
 ) -> tuple[str, str, str, int]:
     """
     Render HD 9:16 short video with millisecond-synced edge-tts voiceover,
@@ -747,6 +750,20 @@ def render_vertical_short_mp4(
         font_title = _find_cyrillic_font(int(36 * scale_k), bold=True)
         font_sub = _find_cyrillic_font(int(35 * scale_k), bold=True)
         font_small = _find_cyrillic_font(int(19 * scale_k), bold=False)
+        story_fonts = (
+            {
+                "tiny": _find_cyrillic_font(int(15 * scale_k), bold=True),
+                "small": _find_cyrillic_font(int(22 * scale_k), bold=True),
+                "hud": _find_cyrillic_font(int(26 * scale_k), bold=True),
+                "mid": _find_cyrillic_font(int(28 * scale_k), bold=True),
+                "clock": _find_cyrillic_font(int(34 * scale_k), bold=True),
+                "sub": _find_cyrillic_font(int(40 * scale_k), bold=True),
+                "big": _find_cyrillic_font(int(48 * scale_k), bold=True),
+                "timer": _find_cyrillic_font(int(64 * scale_k), bold=True),
+            }
+            if style == "story_2d"
+            else {}
+        )
 
         cmd = [
             ffmpeg_exe,
@@ -786,6 +803,25 @@ def render_vertical_short_mp4(
                         scene_idx = s_i
                         break
                 energy = float(energies[frame_idx]) if frame_idx < len(energies) else 0.3
+
+                if style == "story_2d":
+                    img = render_story_2d_frame(
+                        width=width,
+                        height=height,
+                        sec=sec,
+                        total_dur=actual_dur,
+                        scene_idx=scene_idx,
+                        active_seg=active_seg,
+                        energy=energy,
+                        title=title,
+                        topic=topic,
+                        hook=hook,
+                        custom_prompt=custom_prompt,
+                        subtitle_style=subtitle_style,
+                        fonts=story_fonts,
+                    )
+                    proc.stdin.write(img.tobytes())
+                    continue
 
                 bg_arr = _build_cinematic_backdrop(width, height, scene_idx, sec)
                 img = Image.fromarray(bg_arr, mode="RGB")
@@ -947,21 +983,31 @@ def build_platform_adaptations(
     }
 
 
-def _try_llm_script(topic: str, title: str, custom_prompt: str, settings: dict[str, Any]) -> list[str] | None:
-    """Use Gemini or OpenAI to write punchy 5-line viral short script when API key is configured."""
-    openai_key = (settings.get("openai_api_key") or "").strip()
-    gemini_key = (settings.get("gemini_api_key") or "").strip()
+def _try_llm_script(topic: str, title: str, custom_prompt: str, settings: dict[str, Any], style: str = "cartoon_story") -> list[str] | None:
+    """Use Gemini or OpenAI to write punchy 5-line viral short script (or twisted 2D story) when API key is configured."""
+    openai_key = (settings.get("openai_api_key") or os.getenv("OPENAI_API_KEY") or "").strip()
+    gemini_key = (settings.get("gemini_api_key") or os.getenv("GEMINI_API_KEY") or "").strip()
     if not openai_key and not gemini_key:
         return None
-    prompt = (
-        f"Напиши сценарий короткого вирусного вертикального видео (5 коротких реплик по 8–14 слов) на русском языке. "
-        f"Тема: {topic}. Название: {title}. Описание: {custom_prompt}. "
-        f"Реплика 1 — мощный хук в первые 2 секунды без приветствий. Реплики 2–4 — конкретный инсайт и микро-практика. Реплика 5 — мягкий призыв сохранить. "
-        f"Верни строго JSON: {{\"lines\": [\"...\", \"...\", \"...\", \"...\", \"...\"]}}"
-    )
+    if style == "story_2d":
+        prompt = (
+            f"Напиши захватывающий сценарий вирусной 2D-истории (5 коротких динамичных реплик по 8–14 слов) на русском языке — "
+            f"в духе напряжённого сторителлинга (интрига с 1-й секунды, поворот сюжета, кульминация и эффектная развязка). "
+            f"Если это реклама товара — заверни её в прикольную историю с неожиданным поворотом, без скучного рекламного текста! "
+            f"Тематика: {topic}. Название: {title}. Идея: {custom_prompt}. "
+            f"Реплика 1 — резкий хук (0–3с), Реплика 2 — нагнетание и цифры/факт, Реплика 3 — неожиданный поворот, Реплика 4 — решение/товар/инсайт, Реплика 5 — мощный финал и CTA. "
+            f"Верни строго JSON: {{\"lines\": [\"...\", \"...\", \"...\", \"...\", \"...\"]}}"
+        )
+    else:
+        prompt = (
+            f"Напиши сценарий короткого вирусного вертикального видео (5 коротких реплик по 8–14 слов) на русском языке. "
+            f"Тема: {topic}. Название: {title}. Описание: {custom_prompt}. "
+            f"Реплика 1 — мощный хук в первые 2 секунды без приветствий. Реплики 2–4 — конкретный инсайт и ценность. Реплика 5 — мягкий призыв сохранить. "
+            f"Верни строго JSON: {{\"lines\": [\"...\", \"...\", \"...\", \"...\", \"...\"]}}"
+        )
     try:
         if openai_key:
-            with httpx.Client(timeout=14.0) as client:
+            with httpx.Client(timeout=18.0) as client:
                 r = client.post(
                     "https://api.openai.com/v1/chat/completions",
                     headers={"Authorization": f"Bearer {openai_key}"},
@@ -969,7 +1015,7 @@ def _try_llm_script(topic: str, title: str, custom_prompt: str, settings: dict[s
                         "model": "gpt-4o-mini",
                         "response_format": {"type": "json_object"},
                         "messages": [{"role": "user", "content": prompt}],
-                        "temperature": 0.75,
+                        "temperature": 0.8,
                     },
                 )
                 if r.status_code == 200:
@@ -977,18 +1023,19 @@ def _try_llm_script(topic: str, title: str, custom_prompt: str, settings: dict[s
                     if isinstance(lines, list) and len(lines) >= 3:
                         return [str(x).strip() for x in lines[:5] if str(x).strip()]
         elif gemini_key:
-            with httpx.Client(timeout=14.0) as client:
-                r = client.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}",
-                    json={"contents": [{"parts": [{"text": prompt}]}]},
-                )
-                if r.status_code == 200:
-                    txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-                    s, e = txt.find("{"), txt.rfind("}")
-                    if s != -1 and e > s:
-                        lines = json.loads(txt[s : e + 1]).get("lines", [])
-                        if isinstance(lines, list) and len(lines) >= 3:
-                            return [str(x).strip() for x in lines[:5] if str(x).strip()]
+            with httpx.Client(timeout=18.0) as client:
+                for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
+                    r = client.post(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_key}",
+                        json={"contents": [{"parts": [{"text": prompt}]}]},
+                    )
+                    if r.status_code == 200:
+                        txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                        s, e = txt.find("{"), txt.rfind("}")
+                        if s != -1 and e > s:
+                            lines = json.loads(txt[s : e + 1]).get("lines", [])
+                            if isinstance(lines, list) and len(lines) >= 3:
+                                return [str(x).strip() for x in lines[:5] if str(x).strip()]
     except Exception:
         pass
     return None
@@ -1001,19 +1048,28 @@ def _build_segments_from_prompt(
     duration_sec: int,
     settings: dict[str, Any] | None = None,
     use_llm: bool = True,
+    style: str = "cartoon_story",
 ) -> tuple[str, str, str, list[dict[str, Any]]]:
-    llm_lines = _try_llm_script(topic, title, custom_prompt, settings or {}) if use_llm else None
+    llm_lines = _try_llm_script(topic, title, custom_prompt, settings or {}, style=style) if use_llm else None
     if llm_lines:
         lines = llm_lines
     else:
         idea = custom_prompt.strip()
         raw_sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", idea) if s.strip()] if idea else []
-        hook = f"{title} — проверь этот приём прямо сейчас."
-        p1 = raw_sents[0] if len(raw_sents) > 0 else f"В теме «{topic}» большинство людей застревает в бесконечном обдумывании."
-        p2 = raw_sents[1] if len(raw_sents) > 1 else "Сделай паузу на три секунды, опусти плечи и переведи внимание в спокойный выдох."
-        p3 = raw_sents[2] if len(raw_sents) > 2 else "Тело сразу снимает внутренний зажим, а мысли становятся яснее и тише."
-        cta = "Сохрани это видео, чтобы вернуться к нему в нужный момент."
-        lines = [hook, p1[:115], p2[:115], p3[:115], cta]
+        if style == "story_2d":
+            hook = raw_sents[0][:110] if len(raw_sents) > 0 else f"Два часа ночи, экран загорается — и всё меняется: {title}."
+            p1 = raw_sents[1][:115] if len(raw_sents) > 1 else f"Ты не веришь своим глазам: в теме «{topic}» скрыта деталь, о которой все молчат."
+            p2 = raw_sents[2][:115] if len(raw_sents) > 2 else "Казалось бы, обычная ситуация — но через секунду приходит неожиданное уведомление."
+            p3 = raw_sents[3][:115] if len(raw_sents) > 3 else f"Именно этот поворот решает всё и показывает главный секрет «{title}»."
+            cta = "Таймер уже пошёл — успей проверить ссылку в профиле, пока доступ открыт."
+            lines = [hook, p1, p2, p3, cta]
+        else:
+            hook = f"{title} — проверь этот приём прямо сейчас."
+            p1 = raw_sents[0] if len(raw_sents) > 0 else f"В теме «{topic}» большинство людей упускает самую важную деталь."
+            p2 = raw_sents[1] if len(raw_sents) > 1 else "Попробуй этот простой шаг — результат чувствуется буквально с первой минуты."
+            p3 = raw_sents[2] if len(raw_sents) > 2 else "Главное — не усложнять и закрепить действие на практике сегодня."
+            cta = "Сохрани это видео, чтобы вернуться к нему в нужный момент."
+            lines = [hook, p1[:115], p2[:115], p3[:115], cta]
 
     step = round(duration_sec / float(len(lines)), 2)
     segments = [
@@ -1055,7 +1111,7 @@ def create_custom_video(
 
     clean_title = (title or f"{topic.strip()[:42]}: главный инсайт").strip()
     hook, script, desc, segments = _build_segments_from_prompt(
-        clean_title, topic, custom_prompt, duration_sec, settings=settings, use_llm=use_llm
+        clean_title, topic, custom_prompt, duration_sec, settings=settings, use_llm=use_llm, style=style
     )
     srt_text = build_srt_from_segments(segments)
     tags4 = normalize_four_hashtags(hashtags_4 or [], topic)
@@ -1092,6 +1148,7 @@ def create_custom_video(
             resolution=resolution,
             source_clips=source_clips,
             use_tts=use_tts,
+            custom_prompt=custom_prompt,
         )
     else:
         srt_name = f"{vid_id}.srt"

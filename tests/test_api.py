@@ -255,6 +255,34 @@ def test_custom_video_synced_tts_karaoke_and_boost_tags(client: TestClient):
     assert mp4_path.exists() and mp4_path.stat().st_size > 20_000
 
 
+def test_story_2d_product_ad_video_render(client: TestClient):
+    """Render a real 2D motion-graphics story (like test.mp4) for a product ad."""
+    r = client.post(
+        "/api/videos/custom",
+        json={
+            "title": "Наушники за 1990₴ со скидкой -40%",
+            "topic": "Реклама товара гаджеты",
+            "custom_prompt": "В 2 часа ночи ты заказываешь наушники со скидкой -40%. Через секунду приходит уведомление. Таймер акции уже пошёл.",
+            "style": "story_2d",
+            "voice": "none",
+            "music_mode": "replace_builtin",
+            "music_track": "lofi_pulse",
+            "music_volume": 0.25,
+            "subtitle_style": "capcut_pop",
+            "resolution": "hd_720",
+            "duration_sec": 12,
+            "render_mp4": True,
+            "use_llm": False,
+        },
+    )
+    assert r.status_code == 200
+    v = r.json()
+    assert v["style"] == "story_2d"
+    assert v["video_file"].endswith(".mp4")
+    mp4_path = Path(MEDIA_DIR) / v["video_file"]
+    assert mp4_path.exists() and mp4_path.stat().st_size > 25_000
+
+
 def test_clip_montage_keep_with_music_regression_and_upload_validation(client: TestClient):
     # Invalid file extension must be rejected (400)
     bad_up = client.post(

@@ -60,7 +60,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     'studio_prompt',
     'Спокойный и понятный разбор: почему тревога застревает в теле и как простое дыхание 4-2-6 возвращает внутреннюю опору за 20 секунд.',
   );
-  const [style, setStyle] = usePersistedState<VideoStyle>('studio_style', 'cartoon_story');
+  const [style, setStyle] = usePersistedState<VideoStyle>('studio_style_v2', 'story_2d');
   const [voice, setVoice] = usePersistedState('studio_voice', 'ru-RU-DmitryNeural');
   const [musicMode, setMusicMode] = usePersistedState<MusicMode>('studio_music_mode', 'replace_builtin');
   const [musicTrack, setMusicTrack] = usePersistedState('studio_music_track', 'calm_432hz');
@@ -315,6 +315,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             <span className="text-xs font-extrabold text-[#2A5D41]">Визуальный стиль</span>
             <select value={style} onChange={(e) => setStyle(e.target.value as VideoStyle)} className="gk-select">
               {(options?.styles || [
+                { id: 'story_2d', label: '2D-история (как тест.mp4 · товары / сторителлинг)' },
                 { id: 'cartoon_story', label: 'Анимационный мультик / Story' },
                 { id: 'mindful_motion', label: 'Motion-дизайн' },
                 { id: 'clip_montage', label: 'Нарезка и склейка клипов / Veo' },
