@@ -13,6 +13,8 @@ import { PublishPage } from './pages/PublishPage';
 import { StudioPage } from './pages/StudioPage';
 import type { CompetitorPost, OverviewResponse, TabKey, ToastItem } from './types/api';
 
+const BACKUP_LS_KEY = 'mindspase_cloud_backup_v1';
+
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = usePersistedState<TabKey>('active_tab', 'overview');
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
@@ -21,6 +23,7 @@ export const App: React.FC = () => {
   const [selectedPost, setSelectedPost] = useState<CompetitorPost | null>(null);
   const [studioSeedPost, setStudioSeedPost] = useState<CompetitorPost | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const restoredOnceRef = React.useRef(false);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -32,21 +35,76 @@ export const App: React.FC = () => {
       setToasts((prev) => [{ id, title, message, variant }, ...prev].slice(0, 2));
       window.setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 4200);
+      }, 4800);
     },
     [],
   );
 
+  const saveSnapshotToBrowser = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/state/snapshot');
+      if (!resp.ok) return;
+      const snap = await resp.json();
+      const hasAny =
+        (snap.accounts?.length || 0) > 0 ||
+        (snap.competitor_posts?.length || 0) > 0 ||
+        (snap.videos?.length || 0) > 0 ||
+        (snap.publications?.length || 0) > 0;
+      if (hasAny) {
+        window.localStorage.setItem(BACKUP_LS_KEY, JSON.stringify(snap));
+      }
+    } catch {
+      // ignore quota / network errors
+    }
+  }, []);
+
   const loadOverview = useCallback(async () => {
     try {
-      const data = await api.getOverview();
+      let data = await api.getOverview();
+      const serverEmpty =
+        data.accounts.length === 0 &&
+        data.pipeline.competitor_posts === 0 &&
+        data.pipeline.videos_created === 0 &&
+        data.pipeline.publications_count === 0;
+
+      // Auto-restore saved browser backup if Render restarted with a fresh ephemeral DB!
+      if (serverEmpty && !restoredOnceRef.current) {
+        restoredOnceRef.current = true;
+        try {
+          const raw = window.localStorage.getItem(BACKUP_LS_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            const hasSaved =
+              (parsed?.accounts?.length || 0) > 0 ||
+              (parsed?.competitor_posts?.length || 0) > 0 ||
+              (parsed?.videos?.length || 0) > 0;
+            if (hasSaved) {
+              const res = await fetch('/api/state/restore', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(parsed),
+              });
+              if (res.ok) {
+                data = await api.getOverview();
+                notify('Память восстановлена', 'Ваши аккаунты, база и настройки автоматически сохранены.', 'success');
+              }
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
       setOverview(data);
+      if (!serverEmpty) {
+        saveSnapshotToBrowser();
+      }
     } catch {
       // silent during boot
     } finally {
       setOverviewLoading(false);
     }
-  }, []);
+  }, [notify, saveSnapshotToBrowser]);
 
   useEffect(() => {
     loadOverview();

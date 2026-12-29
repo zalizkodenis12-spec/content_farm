@@ -63,6 +63,7 @@ from .services.video_factory import (
     normalize_four_hashtags,
     render_vertical_short_mp4,
     serialize_video_row,
+    synthesize_voice_preview_bytes,
 )
 
 
@@ -157,7 +158,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             "runs": db.get_runs(15),
         }
 
-    # ---- PERSISTENT WORKSPACE MEMORY ----
+    # ---- PERSISTENT WORKSPACE MEMORY + CLOUD SNAPSHOT AUTO-RESTORE ----
     @app.get("/api/workspace/state")
     def get_workspace_state() -> dict[str, Any]:
         return {"state": db.get_workspace_state()}
@@ -165,6 +166,168 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
     @app.put("/api/workspace/state")
     def put_workspace_state(payload: WorkspaceStateUpdate) -> dict[str, Any]:
         return {"state": db.save_workspace_state(payload.state)}
+
+    @app.get("/api/state/snapshot")
+    def get_state_snapshot() -> dict[str, Any]:
+        """Export full non-secret workspace state so browser localStorage survives Render free-tier restarts."""
+        with db.connect() as conn:
+            accounts = [dict(r) for r in conn.execute("SELECT * FROM accounts").fetchall()]
+            authors = [dict(r) for r in conn.execute("SELECT * FROM competitor_authors LIMIT 120").fetchall()]
+            posts = [dict(r) for r in conn.execute("SELECT * FROM competitor_posts LIMIT 200").fetchall()]
+            videos = [dict(r) for r in conn.execute("SELECT * FROM videos LIMIT 40").fetchall()]
+            pubs = [dict(r) for r in conn.execute("SELECT * FROM publications LIMIT 120").fetchall()]
+        safe_settings = {
+            k: v
+            for k, v in db.get_settings().items()
+            if not any(s in k for s in ("key", "token"))
+        }
+        return {
+            "version": 1,
+            "saved_at": utc_now_iso(),
+            "accounts": accounts,
+            "competitor_authors": authors,
+            "competitor_posts": posts,
+            "videos": videos,
+            "publications": pubs,
+            "settings": safe_settings,
+            "workspace_state": db.get_workspace_state(),
+        }
+
+    @app.post("/api/state/restore")
+    def restore_state_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
+        """Restore saved browser snapshot into SQLite after Render ephemeral restart (idempotent)."""
+        restored = {"accounts": 0, "authors": 0, "posts": 0, "videos": 0, "publications": 0}
+        with db.connect() as conn:
+            for a in payload.get("accounts") or []:
+                if not isinstance(a, dict) or not a.get("id") or a.get("platform") not in ("tiktok", "instagram", "youtube"):
+                    continue
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO accounts (
+                        id, platform, handle, display_name, profile_url, niche, bio,
+                        chrome_profile, status, health_status, restriction_note, last_checked_at,
+                        is_active, followers, baseline_followers, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        a["id"], a["platform"], a.get("handle", ""), a.get("display_name", ""),
+                        a.get("profile_url", ""), a.get("niche", ""), a.get("bio", ""),
+                        a.get("chrome_profile", "default"), a.get("status", "connected"),
+                        a.get("health_status", "active"), a.get("restriction_note", ""),
+                        a.get("last_checked_at"), int(a.get("is_active", 0)),
+                        int(a.get("followers", 0)), int(a.get("baseline_followers", 0)),
+                        a.get("created_at") or utc_now_iso(), a.get("updated_at") or utc_now_iso(),
+                    ),
+                )
+                restored["accounts"] += 1
+
+            for au in payload.get("competitor_authors") or []:
+                if not isinstance(au, dict) or not au.get("id") or au.get("source") == "open_public_index":
+                    continue
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO competitor_authors (
+                        id, platform, handle, display_name, profile_url, niche_subtopic,
+                        followers, avg_views, median_views, source, collected_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        au["id"], au.get("platform", "youtube"), au.get("handle", "@creator"),
+                        au.get("display_name", ""), au.get("profile_url", ""), au.get("niche_subtopic", ""),
+                        int(au.get("followers", 0)), int(au.get("avg_views", 0)),
+                        max(1, int(au.get("median_views", 1))), au.get("source", "restored"),
+                        au.get("collected_at") or utc_now_iso(),
+                    ),
+                )
+                restored["authors"] += 1
+
+            for p in payload.get("competitor_posts") or []:
+                if not isinstance(p, dict) or not p.get("id") or int(p.get("duration_sec", 30)) > 60:
+                    continue
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO competitor_posts (
+                        id, author_id, platform, title, url, topic, format, hook_text,
+                        delivery_style, duration_sec, views, likes, comments, shares, saves,
+                        engagement_rate, author_median_views, outlier_ratio, is_outlier, published_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        p["id"], p.get("author_id", ""), p.get("platform", "youtube"),
+                        p.get("title", ""), p.get("url", ""), p.get("topic", ""), p.get("format", ""),
+                        p.get("hook_text", ""), p.get("delivery_style", ""), int(p.get("duration_sec", 30)),
+                        int(p.get("views", 0)), int(p.get("likes", 0)), int(p.get("comments", 0)),
+                        int(p.get("shares", 0)), int(p.get("saves", 0)), float(p.get("engagement_rate", 0.0)),
+                        max(1, int(p.get("author_median_views", 1))), float(p.get("outlier_ratio", 1.0)),
+                        int(p.get("is_outlier", 0)), p.get("published_at") or utc_now_iso(),
+                    ),
+                )
+                restored["posts"] += 1
+
+            for v in payload.get("videos") or []:
+                if not isinstance(v, dict) or not v.get("id"):
+                    continue
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO videos (
+                        id, slot_number, title, topic, format, hook, script, description,
+                        hashtags_json, subtitles_srt, duration_sec, audio_track,
+                        compliance_json, adaptations_json, inspired_by_json,
+                        video_file, srt_file, status, style, voice, music_mode, music_track,
+                        custom_music_file, music_volume, subtitle_style, resolution, custom_prompt,
+                        source_clips_json, boost_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        v["id"], int(v.get("slot_number", 1)), v.get("title", ""), v.get("topic", ""),
+                        v.get("format", ""), v.get("hook", ""), v.get("script", ""), v.get("description", ""),
+                        v.get("hashtags_json", "[]"), v.get("subtitles_srt", ""), int(v.get("duration_sec", 20)),
+                        v.get("audio_track", ""), v.get("compliance_json", "{}"), v.get("adaptations_json", "{}"),
+                        v.get("inspired_by_json", "[]"), v.get("video_file"), v.get("srt_file"),
+                        v.get("status", "ready"), v.get("style", "story_2d"), v.get("voice", "en-US-BrianMultilingualNeural"),
+                        v.get("music_mode", "replace_builtin"), v.get("music_track", "calm_432hz"),
+                        v.get("custom_music_file", ""), float(v.get("music_volume", 0.22)),
+                        v.get("subtitle_style", "capcut_pop"), v.get("resolution", "hd_720"),
+                        v.get("custom_prompt", ""), v.get("source_clips_json", "[]"), v.get("boost_json", "{}"),
+                        v.get("created_at") or utc_now_iso(), v.get("updated_at") or utc_now_iso(),
+                    ),
+                )
+                restored["videos"] += 1
+
+            for pb in payload.get("publications") or []:
+                if not isinstance(pb, dict) or not pb.get("id"):
+                    continue
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO publications (
+                        id, video_id, platform, account_handle, adapted_title, adapted_description,
+                        hashtags_json, publish_mode, status, visibility, restrictions, public_url,
+                        external_post_id, screenshot_file, boost_json, compliance_ok, published_at,
+                        verified_at, views, likes, comments, shares, saves, follower_delta,
+                        completion_rate, window_hours, measured_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        pb["id"], pb.get("video_id", ""), pb.get("platform", "tiktok"),
+                        pb.get("account_handle", ""), pb.get("adapted_title", ""), pb.get("adapted_description", ""),
+                        pb.get("hashtags_json", "[]"), pb.get("publish_mode", "sandbox"), pb.get("status", "draft"),
+                        pb.get("visibility", "pending"), pb.get("restrictions", ""), pb.get("public_url", ""),
+                        pb.get("external_post_id", ""), pb.get("screenshot_file", ""), pb.get("boost_json", "{}"),
+                        int(pb.get("compliance_ok", 1)), pb.get("published_at"), pb.get("verified_at"),
+                        int(pb.get("views", 0)), int(pb.get("likes", 0)), int(pb.get("comments", 0)),
+                        int(pb.get("shares", 0)), int(pb.get("saves", 0)), int(pb.get("follower_delta", 0)),
+                        float(pb.get("completion_rate", 0.0)), int(pb.get("window_hours", 48)), pb.get("measured_at"),
+                    ),
+                )
+                restored["publications"] += 1
+
+        if isinstance(payload.get("workspace_state"), dict):
+            db.save_workspace_state(payload["workspace_state"])
+        if isinstance(payload.get("settings"), dict):
+            safe_patch = {k: v for k, v in payload["settings"].items() if not any(s in k for s in ("key", "token"))}
+            if safe_patch:
+                db.update_settings(safe_patch)
+        return {"ok": True, "restored": restored}
 
     # ---- ACCOUNTS (TikTok, Instagram, YouTube — unlimited real accounts) ----
     @app.get("/api/accounts")
@@ -508,22 +671,79 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 if rem.get("screenshot_url"):
                     screenshots.append(rem["screenshot_url"])
                 if rem.get("ok"):
+                    import asyncio
+                    import re
+                    from statistics import median
+                    from urllib.parse import quote_plus, unquote
+                    import httpx
+
                     now = utc_now_iso()
                     topic_label = payload.query.split()[0].capitalize()
+                    raw_items = list(rem.get("items") or [])
+
+                    # Deduplicate by canonical video URL & enrich TikTok titles via official oEmbed!
+                    deduped: list[dict[str, Any]] = []
+                    seen_urls: set[str] = set()
+                    for it in raw_items:
+                        u = str(it.get("url") or "").split("?")[0].strip()
+                        if not u or u in seen_urls:
+                            continue
+                        seen_urls.add(u)
+                        deduped.append({**it, "url": u})
+
+                    async def _enrich_tt(client: httpx.AsyncClient, item: dict[str, Any]) -> None:
+                        if item.get("platform") != "tiktok":
+                            return
+                        cur_t = str(item.get("title") or "").strip()
+                        h = str(item.get("handle") or "").strip()
+                        if not cur_t or cur_t.lower() == h.lower() or cur_t.startswith("@") or cur_t.lower() == "топовое в поиске":
+                            try:
+                                r = await client.get(f"https://www.tiktok.com/oembed?url={quote_plus(item['url'])}", timeout=6.0)
+                                if r.status_code == 200:
+                                    d = r.json()
+                                    if d.get("title"):
+                                        item["title"] = str(d["title"]).strip()[:120]
+                                    if d.get("author_name"):
+                                        item["display_name"] = str(d["author_name"]).strip()[:48]
+                            except Exception:
+                                pass
+
+                    if deduped:
+                        async with httpx.AsyncClient(timeout=8.0, headers={"User-Agent": "Mozilla/5.0"}) as hc:
+                            await asyncio.gather(*[_enrich_tt(hc, it) for it in deduped[:16]])
+
+                    parsed_views = [parse_human_count(str(it.get("views_raw") or "")) for it in deduped]
+                    nonzero_views = [v for v in parsed_views if v > 0]
+                    niche_med = max(int(median(nonzero_views)) if nonzero_views else 1000, 1)
+
                     with db.connect() as conn:
-                        for it in rem.get("items") or []:
-                            plat = it.get("platform", "tiktok")
-                            handle = it.get("handle", "@creator")
-                            views = parse_human_count(str(it.get("views_raw") or ""))
-                            aid = f"auth-rem-{plat[:2]}-{uuid.uuid4().hex[:8]}"
+                        for it, views in zip(deduped, parsed_views):
+                            plat = str(it.get("platform") or "tiktok")
+                            handle = unquote(str(it.get("handle") or "@creator")).strip()[:28]
+                            disp = str(it.get("display_name") or handle).strip()[:48]
+                            title = str(it.get("title") or "").strip()
+                            if not title or title.lower() == handle.lower():
+                                title = f"{topic_label} · ролик {handle}"
+                            slug = re.sub(r"[^a-zA-Z0-9а-яА-Я_.-]", "", handle.lstrip("@"))[:20] or uuid.uuid4().hex[:6]
+                            aid = f"auth-{plat[:2]}-{slug}"
+                            vid_m = re.search(r"/(?:video|reel|p)/([A-Za-z0-9_-]+)", it["url"])
+                            pid = f"post-{plat[:2]}-{vid_m.group(1)[:20] if vid_m else uuid.uuid4().hex[:8]}"
+                            prof_url = f"https://www.tiktok.com/{handle}" if plat == "tiktok" else f"https://www.instagram.com/{handle.lstrip('@')}/"
+                            ratio = round(views / niche_med, 2) if views > 0 else 1.0
+
                             conn.execute(
                                 """
-                                INSERT OR REPLACE INTO competitor_authors (
+                                INSERT INTO competitor_authors (
                                     id, platform, handle, display_name, profile_url, niche_subtopic,
                                     followers, avg_views, median_views, source, collected_at
                                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                ON CONFLICT(id) DO UPDATE SET
+                                    display_name=excluded.display_name,
+                                    avg_views=MAX(competitor_authors.avg_views, excluded.avg_views),
+                                    median_views=MAX(competitor_authors.median_views, excluded.median_views),
+                                    collected_at=excluded.collected_at
                                 """,
-                                (aid, plat, handle, handle, f"https://www.{plat}.com/{handle}", topic_label, 0, views, max(views, 1), "chrome_bridge_live", now),
+                                (aid, plat, handle, disp, prof_url, topic_label, 0, views, niche_med, "chrome_extension_live", now),
                             )
                             conn.execute(
                                 """
@@ -534,10 +754,9 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                                 """,
                                 (
-                                    f"post-rem-{uuid.uuid4().hex[:8]}", aid, plat, it.get("title", handle),
-                                    it.get("url", ""), topic_label, f"{plat.capitalize()} LIVE", it.get("title", handle),
-                                    "Собрано через Chrome-Мост на ПК", 30, views, 0, 0, 0, 0, 0.0,
-                                    max(views, 1), 1.0, 0, now,
+                                    pid, aid, plat, title[:120], it["url"], topic_label, f"{plat.capitalize()} LIVE",
+                                    title[:120], "Реальный ролик из Chrome", 28, views, 0, 0, 0, 0, 0.0,
+                                    niche_med, ratio, 1 if ratio >= 2.5 else 0, now,
                                 ),
                             )
                             total_scraped += 1
@@ -683,6 +902,16 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         with db.connect() as conn:
             row = conn.execute("SELECT * FROM competitor_posts WHERE id = ?", (post_id,)).fetchone()
         return dict(row)
+
+    # ---- VOICE PREVIEW (LIVE AUDITION FREE VOICES) ----
+    @app.post("/api/studio/voice-preview")
+    async def preview_studio_voice(payload: dict[str, Any]) -> Response:
+        voice = str(payload.get("voice") or "en-US-BrianMultilingualNeural")
+        text = str(payload.get("text") or "")
+        mp3_bytes = await synthesize_voice_preview_bytes(voice, text)
+        if not mp3_bytes:
+            raise HTTPException(status_code=400, detail="Голос не выбран или временно недоступен")
+        return Response(content=mp3_bytes, media_type="audio/mpeg")
 
     # ---- STUDIO OPTIONS & UPLOADS ----
     @app.get("/api/studio/options")

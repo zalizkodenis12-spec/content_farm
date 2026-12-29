@@ -61,7 +61,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     'Спокойный и понятный разбор: почему тревога застревает в теле и как простое дыхание 4-2-6 возвращает внутреннюю опору за 20 секунд.',
   );
   const [style, setStyle] = usePersistedState<VideoStyle>('studio_style_v2', 'story_2d');
-  const [voice, setVoice] = usePersistedState('studio_voice', 'ru-RU-DmitryNeural');
+  const [voice, setVoice] = usePersistedState('studio_voice_v2', 'en-US-BrianMultilingualNeural');
+  const [previewingVoice, setPreviewingVoice] = useState(false);
   const [musicMode, setMusicMode] = usePersistedState<MusicMode>('studio_music_mode', 'replace_builtin');
   const [musicTrack, setMusicTrack] = usePersistedState('studio_music_track', 'calm_432hz');
   const [customMusicFile, setCustomMusicFile] = usePersistedState('studio_custom_music', '');
@@ -120,6 +121,31 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   useEffect(() => {
     loadStudio();
   }, [loadStudio]);
+
+  const handlePreviewVoice = async () => {
+    if (!voice || voice === 'none') {
+      onNotify('Выберите голос', 'Для прослушивания выберите любой живой голос из списка.', 'info');
+      return;
+    }
+    setPreviewingVoice(true);
+    try {
+      const resp = await fetch('/api/studio/voice-preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ voice }),
+      });
+      if (!resp.ok) throw new Error('Не удалось загрузить пример голоса');
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.onended = () => URL.revokeObjectURL(url);
+      await audio.play();
+    } catch (e) {
+      onNotify('Ошибка предпрослушки', e instanceof Error ? e.message : '', 'warning');
+    } finally {
+      setPreviewingVoice(false);
+    }
+  };
 
   const handleUpload = async (kind: 'clip' | 'music', files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -327,14 +353,28 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             </select>
           </label>
 
-          <label className="block space-y-1.5">
-            <span className="text-xs font-extrabold text-[#2A5D41]">Нейронная озвучка (edge-tts)</span>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-[#2A5D41]">Живая озвучка (бесплатная HD)</span>
+              <button
+                type="button"
+                disabled={previewingVoice || voice === 'none'}
+                onClick={handlePreviewVoice}
+                className="text-[11px] font-extrabold text-[#157E46] hover:text-[#0F3B24] inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+              >
+                {previewingVoice ? <Loader2 className="w-3 h-3 animate-spin" /> : <Volume2 className="w-3 h-3" />}
+                <span>Прослушать</span>
+              </button>
+            </div>
             <select value={voice} onChange={(e) => setVoice(e.target.value)} className="gk-select">
-              {(options?.voices || [{ id: 'ru-RU-DmitryNeural', label: 'Дмитрий (RU)' }]).map((v) => (
+              {(options?.voices || [
+                { id: 'en-US-BrianMultilingualNeural', label: 'Брайан HD (RU/UA/EN · живой мужской ★)' },
+                { id: 'en-US-AvaMultilingualNeural', label: 'Ава HD (RU/UA/EN · живой женский ★)' },
+              ]).map((v) => (
                 <option key={v.id} value={v.id}>{v.label}</option>
               ))}
             </select>
-          </label>
+          </div>
 
           <label className="block space-y-1.5">
             <span className="text-xs font-extrabold text-[#2A5D41]">Режим музыки и звука</span>

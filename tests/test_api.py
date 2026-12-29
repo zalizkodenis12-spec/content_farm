@@ -542,3 +542,42 @@ def test_settings_update_secret_masking_and_security(client: TestClient):
     # Path traversal check on SPA catch-all must never leak backend files
     trav = client.get("/..%2Fbackend/config.py")
     assert "SECRET" not in trav.text and "DEFAULT_CDP_URL" not in trav.text
+
+
+def test_cloud_snapshot_backup_and_restore_survives_wipe(client: TestClient):
+    """Simulate a Render ephemeral DB wipe and verify /api/state/snapshot + /api/state/restore brings accounts back."""
+    acc = client.post(
+        "/api/accounts",
+        json={"platform": "tiktok", "handle": "@denis_nfc", "display_name": "Denis NFC", "is_active": True},
+    )
+    assert acc.status_code == 200
+    acc_id = acc.json()["id"]
+
+    snap_resp = client.get("/api/state/snapshot")
+    assert snap_resp.status_code == 200
+    snap = snap_resp.json()
+    assert any(a["handle"] == "@denis_nfc" for a in snap["accounts"])
+
+    # Simulate Render restart wiping accounts
+    del_r = client.delete(f"/api/accounts/{acc_id}")
+    assert del_r.status_code == 200
+    assert client.get("/api/accounts").json() == []
+
+    # Restore from saved browser snapshot
+    rest = client.post("/api/state/restore", json=snap)
+    assert rest.status_code == 200
+    assert rest.json()["ok"] is True
+    accs_after = client.get("/api/accounts").json()
+    assert len(accs_after) == 1
+    assert accs_after[0]["handle"] == "@denis_nfc"
+
+
+def test_studio_voice_preview_multilingual_hd(client: TestClient):
+    """Verify free Multilingual HD voice preview streams real MP3 audio."""
+    r = client.post(
+        "/api/studio/voice-preview",
+        json={"voice": "en-US-BrianMultilingualNeural", "text": "Тест живого голоса для видео."},
+    )
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("audio/mpeg")
+    assert len(r.content) > 4000

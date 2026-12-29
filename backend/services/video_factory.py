@@ -24,13 +24,45 @@ from .analyzer import analyze_competitors
 from .story_2d_renderer import render_story_2d_frame
 
 AVAILABLE_VOICES = [
-    {"id": "ru-RU-DmitryNeural", "label": "Дмитрий (RU · глубокий спокойный мужской)"},
-    {"id": "ru-RU-SvetlanaNeural", "label": "Светлана (RU · тёплый мягкий женский)"},
-    {"id": "uk-UA-OstapNeural", "label": "Остап (UA · мужской)"},
-    {"id": "uk-UA-PolinaNeural", "label": "Поліна (UA · женский)"},
-    {"id": "en-US-AndrewNeural", "label": "Andrew (EN · warm cinematic male)"},
+    {"id": "en-US-BrianMultilingualNeural", "label": "Брайан HD (RU/UA/EN · живой мужской подкаст ★)"},
+    {"id": "en-US-AvaMultilingualNeural", "label": "Ава HD (RU/UA/EN · живой женский диктор ★)"},
+    {"id": "en-US-EmmaMultilingualNeural", "label": "Эмма HD (RU/UA/EN · яркий женский TikTok ★)"},
+    {"id": "ru-RU-DmitryNeural", "label": "Дмитрий (RU · глубокий рассказчик)"},
+    {"id": "ru-RU-SvetlanaNeural", "label": "Светлана (RU · мягкий женский)"},
+    {"id": "uk-UA-OstapNeural", "label": "Остап (UA · тільки український текст)"},
+    {"id": "uk-UA-PolinaNeural", "label": "Поліна (UA · тільки український текст)"},
     {"id": "none", "label": "Без озвучки (только музыка и субтитры)"},
 ]
+
+VOICE_PROSODY: dict[str, tuple[str, str]] = {
+    "en-US-BrianMultilingualNeural": ("+5%", "+0Hz"),
+    "en-US-AvaMultilingualNeural": ("+5%", "+0Hz"),
+    "en-US-EmmaMultilingualNeural": ("+6%", "+0Hz"),
+    "ru-RU-DmitryNeural": ("+6%", "-3Hz"),
+    "ru-RU-SvetlanaNeural": ("+5%", "+0Hz"),
+    "uk-UA-OstapNeural": ("+4%", "-2Hz"),
+    "uk-UA-PolinaNeural": ("+4%", "+0Hz"),
+}
+
+
+async def synthesize_voice_preview_bytes(voice: str, sample_text: str = "") -> bytes:
+    """Generate a quick 3-second studio MP3 sample so the user can audition free voices live."""
+    import edge_tts
+
+    if not voice or voice == "none":
+        return b""
+    if not sample_text.strip():
+        if voice.startswith("uk-UA-"):
+            sample_text = "Привіт! Ось так звучить мій живий голос для твоїх роликів у TikTok та Shorts."
+        else:
+            sample_text = "Два часа ночи, экран телефона загорается — и в этот момент всё меняется."
+    rate, pitch = VOICE_PROSODY.get(voice, ("+5%", "+0Hz"))
+    chunks: list[bytes] = []
+    comm = edge_tts.Communicate(sample_text.strip()[:160], voice=voice, rate=rate, pitch=pitch)
+    async for ch in comm.stream():
+        if ch["type"] == "audio":
+            chunks.append(ch["data"])
+    return b"".join(chunks)
 
 AVAILABLE_MUSIC_TRACKS = [
     {"id": "calm_432hz", "label": "432 Гц Медитативный эмбиент (Royalty-Free)"},
@@ -188,8 +220,21 @@ def _synthesize_synced_tts_segments(
 
         tmp_dir = out_wav.parent / f"_tts_{uuid.uuid4().hex[:8]}"
         tmp_dir.mkdir(parents=True, exist_ok=True)
-        sr = 22050
-        pause_samples = np.zeros(int(sr * 0.20), dtype=np.int16)
+        sr = 44100
+        pause_samples = np.zeros(int(sr * 0.14), dtype=np.int16)
+        rate, pitch = VOICE_PROSODY.get(voice, ("+5%", "+0Hz"))
+
+        async def _gen_one(txt: str, mp3_p: Path) -> bool:
+            for cand_voice in (voice, "en-US-BrianMultilingualNeural", "ru-RU-DmitryNeural"):
+                try:
+                    r_v, p_v = VOICE_PROSODY.get(cand_voice, (rate, pitch))
+                    comm = edge_tts.Communicate(txt, voice=cand_voice, rate=r_v, pitch=p_v)
+                    await comm.save(str(mp3_p))
+                    if mp3_p.exists() and mp3_p.stat().st_size >= 400:
+                        return True
+                except Exception:
+                    continue
+            return False
 
         async def _gen_all() -> list[tuple[dict[str, Any], Path]]:
             pairs: list[tuple[dict[str, Any], Path]] = []
@@ -198,9 +243,8 @@ def _synthesize_synced_tts_segments(
                 if not txt:
                     continue
                 mp3_p = tmp_dir / f"seg_{i}.mp3"
-                comm = edge_tts.Communicate(txt, voice=voice, rate="+4%")
-                await comm.save(str(mp3_p))
-                pairs.append((seg, mp3_p))
+                if await _gen_one(txt, mp3_p):
+                    pairs.append((seg, mp3_p))
             return pairs
 
         try:
@@ -243,7 +287,7 @@ def _synthesize_synced_tts_segments(
             )
             pcm_chunks.append(arr)
             pcm_chunks.append(pause_samples)
-            cursor += dur + 0.20
+            cursor += dur + 0.14
 
         # Cleanup temp dir
         for f in tmp_dir.glob("*"):
@@ -544,13 +588,21 @@ def _mix_audio_with_ffmpeg(
 
     if voice_wav and voice_wav.exists():
         inputs.extend(["-i", str(voice_wav)])
-        audio_filters.append(f"[{idx}:a]volume=1.22[tts]")
+        # Studio podcast vocal mastering: warm lows, crisp presence, gentle compression
+        audio_filters.append(
+            f"[{idx}:a]highpass=f=75,equalizer=f=180:width_type=o:width=1.4:g=2.2,"
+            f"equalizer=f=3200:width_type=o:width=1.5:g=2.0,"
+            f"acompressor=threshold=-18dB:ratio=3:attack=15:release=180,volume=1.32[tts]"
+        )
         mix_labels.append("[tts]")
         idx += 1
 
     if music_path and music_path.exists() and music_mode != "voice_only":
         inputs.extend(["-stream_loop", "-1", "-i", str(music_path)])
         vol = max(0.04, min(1.0, float(music_volume)))
+        # Smart auto-ducking: keep music cozy underneath voiceover so narrator is ALWAYS crystal clear!
+        if voice_wav and voice_wav.exists():
+            vol = min(vol, 0.26)
         audio_filters.append(f"[{idx}:a]volume={vol:.2f}[bgm]")
         mix_labels.append("[bgm]")
         idx += 1
@@ -587,7 +639,9 @@ def _mix_audio_with_ffmpeg(
             "-c:a",
             "aac",
             "-b:a",
-            "128k",
+            "192k",
+            "-ar",
+            "44100",
             "-shortest",
             "-movflags",
             "+faststart",
@@ -704,7 +758,12 @@ def render_vertical_short_mp4(
     tts_wav = MEDIA_DIR / f"{video_id}_tts.wav"
 
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-    width, height, fps = (1080, 1920, 20) if resolution == "fhd_1080" else (720, 1280, 18)
+    if resolution == "fhd_1080":
+        width, height, fps = 1080, 1920, 22
+    elif style == "story_2d":
+        width, height, fps = 720, 1280, 24
+    else:
+        width, height, fps = 720, 1280, 18
 
     segments = parse_srt_segments(srt_text)
     if not segments:
@@ -724,7 +783,7 @@ def render_vertical_short_mp4(
     # Exact duration driven by real voiceover if synthesized, else requested duration
     actual_dur = max(8.0, min(55.0, float(segments[-1]["end"] + 0.5) if has_tts else float(max(10, min(duration_sec, 45)))))
     total_frames = int(round(actual_dur * fps))
-    energies = _compute_frame_energies(pcm_norm, total_frames, fps)
+    energies = _compute_frame_energies(pcm_norm, total_frames, fps, sr=44100)
 
     # 2. Music Track Selection
     music_file: Path | None = None
@@ -991,12 +1050,11 @@ def _try_llm_script(topic: str, title: str, custom_prompt: str, settings: dict[s
         return None
     if style == "story_2d":
         prompt = (
-            f"Напиши захватывающий сценарий вирусной 2D-истории (5 коротких динамичных реплик по 8–14 слов) на русском языке — "
-            f"в духе напряжённого сторителлинга (интрига с 1-й секунды, поворот сюжета, кульминация и эффектная развязка). "
-            f"Если это реклама товара — заверни её в прикольную историю с неожиданным поворотом, без скучного рекламного текста! "
+            f"Напиши захватывающий сценарий вирусной 2D-истории (7 коротких динамичных реплик по 7–12 слов) на русском языке — "
+            f"в духе напряжённого сторителлинга как в топ-TikTok (резкий хук с 1-й секунды, нагнетание, цифры, поворот сюжета, кульминация и мощная развязка). "
+            f"Если это реклама товара — заверни её в прикольную историю с неожиданным поворотом, без скучной рекламы! "
             f"Тематика: {topic}. Название: {title}. Идея: {custom_prompt}. "
-            f"Реплика 1 — резкий хук (0–3с), Реплика 2 — нагнетание и цифры/факт, Реплика 3 — неожиданный поворот, Реплика 4 — решение/товар/инсайт, Реплика 5 — мощный финал и CTA. "
-            f"Верни строго JSON: {{\"lines\": [\"...\", \"...\", \"...\", \"...\", \"...\"]}}"
+            f"Верни строго JSON: {{\"lines\": [\"...\", \"...\", \"...\", \"...\", \"...\", \"...\", \"...\"]}}"
         )
     else:
         prompt = (
@@ -1021,7 +1079,7 @@ def _try_llm_script(topic: str, title: str, custom_prompt: str, settings: dict[s
                 if r.status_code == 200:
                     lines = json.loads(r.json()["choices"][0]["message"]["content"]).get("lines", [])
                     if isinstance(lines, list) and len(lines) >= 3:
-                        return [str(x).strip() for x in lines[:5] if str(x).strip()]
+                        return [str(x).strip() for x in lines[:8] if str(x).strip()]
         elif gemini_key:
             with httpx.Client(timeout=18.0) as client:
                 for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
@@ -1057,12 +1115,14 @@ def _build_segments_from_prompt(
         idea = custom_prompt.strip()
         raw_sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", idea) if s.strip()] if idea else []
         if style == "story_2d":
-            hook = raw_sents[0][:110] if len(raw_sents) > 0 else f"Два часа ночи, экран загорается — и всё меняется: {title}."
-            p1 = raw_sents[1][:115] if len(raw_sents) > 1 else f"Ты не веришь своим глазам: в теме «{topic}» скрыта деталь, о которой все молчат."
-            p2 = raw_sents[2][:115] if len(raw_sents) > 2 else "Казалось бы, обычная ситуация — но через секунду приходит неожиданное уведомление."
-            p3 = raw_sents[3][:115] if len(raw_sents) > 3 else f"Именно этот поворот решает всё и показывает главный секрет «{title}»."
-            cta = "Таймер уже пошёл — успей проверить ссылку в профиле, пока доступ открыт."
-            lines = [hook, p1, p2, p3, cta]
+            hook = raw_sents[0][:105] if len(raw_sents) > 0 else f"Два часа ночи, экран загорается — и всё меняется: {title}."
+            p1 = raw_sents[1][:110] if len(raw_sents) > 1 else f"Ты смотришь на цифры в теме «{topic}» и не веришь своим глазам."
+            p2 = raw_sents[2][:110] if len(raw_sents) > 2 else "Через секунду приходит сообщение, которое переворачивает всю ситуацию."
+            p3 = raw_sents[3][:110] if len(raw_sents) > 3 else "Большинство до сих пор делает по-старому и теряет главный результат."
+            p4 = raw_sents[4][:110] if len(raw_sents) > 4 else f"Но стоит включить новый подход «{title}» — и кривая резко летит вверх."
+            p5 = "Обратный отсчёт уже запущен — такие шансы не висят долго."
+            cta = "Загляни в профиль прямо сейчас, пока всё открыто."
+            lines = [hook, p1, p2, p3, p4, p5, cta]
         else:
             hook = f"{title} — проверь этот приём прямо сейчас."
             p1 = raw_sents[0] if len(raw_sents) > 0 else f"В теме «{topic}» большинство людей упускает самую важную деталь."

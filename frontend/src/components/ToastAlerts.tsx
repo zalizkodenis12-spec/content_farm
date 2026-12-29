@@ -11,7 +11,7 @@ export const ToastAlerts: React.FC<ToastAlertsProps> = ({ toasts, onDismiss }) =
   if (toasts.length === 0) return null;
 
   return (
-    <div className="fixed bottom-[76px] left-1/2 -translate-x-1/2 md:bottom-6 md:right-6 md:left-auto md:translate-x-0 z-50 w-[calc(100%-24px)] max-w-[420px] flex flex-col gap-2 pointer-events-none">
+    <div className="fixed top-[72px] left-1/2 -translate-x-1/2 md:top-20 md:right-5 md:left-auto md:translate-x-0 z-50 w-[calc(100%-24px)] max-w-[440px] flex flex-col gap-2 pointer-events-none">
       {toasts.slice(0, 2).map((toast) => {
         const icon =
           toast.variant === 'success' ? (

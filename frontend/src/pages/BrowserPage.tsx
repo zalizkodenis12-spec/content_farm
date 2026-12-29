@@ -63,6 +63,7 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
   const [flowDelay, setFlowDelay] = usePersistedState<number>('browser_flow_delay_v5', 10);
   const [flowScenes, setFlowScenes] = usePersistedState<FlowScene[]>('browser_flow_scenes_v5', []);
   const [activeSceneIdx, setActiveSceneIdx] = useState<number | null>(null);
+  const [showFlowTool, setShowFlowTool] = useState(false);
 
   const isLocalHost =
     typeof window !== 'undefined' &&
@@ -397,215 +398,222 @@ export const BrowserPage: React.FC<BrowserPageProps> = ({ onReloadOverview, onNo
         </div>
       </section>
 
-      {/* 4-SECOND SEQUENTIAL GOOGLE FLOW / VEO PLANNER + LIVE MIRROR */}
+      {/* Live Screenshot Mirror + Open Tabs (Clean Primary View) */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-7 gk-card p-5 space-y-4">
-          <div>
-            <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#17874C]">
-              <Layers className="w-3.5 h-3.5" />
-              <span>Google Flow / Veo · Поочерёдная нарезка по 4 секунды (Shorts 9:16)</span>
-            </div>
-            <h2 className="font-display text-base sm:text-lg font-extrabold text-[#0F3B24] mt-0.5">
-              Авто-раскадровка ролика на отрывки по 4 сек с детальными промптами
+        <div className="lg:col-span-7 gk-card p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-base font-extrabold text-[#0F3B24]">
+              Зеркало экрана Chrome LIVE
             </h2>
-            <p className="text-xs text-[#4B7A60] mt-0.5">
-              Укажите идею и общую длину короткого видео (12–28с). Агент сам разобьёт ролик на последовательные 4-секундные сцены с единым стилем и детальными промптами для Google Flow — а затем может отправлять их по очереди в Chrome.
-            </p>
+            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-[#E8F9EF] text-[#136B3D] border border-[#B8EED0]">
+              Реальные скриншоты
+            </span>
           </div>
-
-          <textarea
-            rows={3}
-            value={flowIdea}
-            onChange={(e) => setFlowIdea(e.target.value)}
-            className="gk-textarea"
-            placeholder="Опишите тему или сюжет вашего короткого видео (до 30 секунд)..."
-          />
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <label className="block space-y-1">
-              <span className="text-[11px] font-extrabold text-[#2A5D41]">Длина ролика (отрывки по 4с)</span>
-              <select
-                value={flowDuration}
-                onChange={(e) => setFlowDuration(Number(e.target.value))}
-                className="gk-select"
-              >
-                <option value={12}>12 сек → 3 сцены × 4с</option>
-                <option value={16}>16 сек → 4 сцены × 4с</option>
-                <option value={20}>20 сек → 5 сцен × 4с</option>
-                <option value={24}>24 сек → 6 сцен × 4с</option>
-                <option value={28}>28 сек → 7 сцен × 4с</option>
-              </select>
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-[11px] font-extrabold text-[#2A5D41]">Визуальный стиль Flow</span>
-              <select
-                value={flowStyle}
-                onChange={(e) =>
-                  setFlowStyle(e.target.value as 'cinematic_nature' | 'pixar_3d' | 'minimal_studio' | 'ethereal_zen')
-                }
-                className="gk-select"
-              >
-                <option value="cinematic_nature">Природа и свет (Кино)</option>
-                <option value="pixar_3d">3D-мультфильм (Pixar)</option>
-                <option value="minimal_studio">Минимализм (Интерьер)</option>
-                <option value="ethereal_zen">Духовная атмосфера</option>
-              </select>
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-[11px] font-extrabold text-[#2A5D41]">Пауза между сценами</span>
-              <select
-                value={flowDelay}
-                onChange={(e) => setFlowDelay(Number(e.target.value))}
-                className="gk-select"
-              >
-                <option value={6}>6 сек (быстрая очередь)</option>
-                <option value={10}>10 сек (рекомендуется)</option>
-                <option value={18}>18 сек (спокойно)</option>
-                <option value={30}>30 сек (ждать рендер)</option>
-              </select>
-            </label>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              disabled={busyAction !== null}
-              onClick={handlePlanFlowScenes}
-              className="gk-btn gk-btn-primary w-full"
-            >
-              {busyAction === 'plan' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-              <span>Разбить на сцены по 4с</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={busyAction !== null || flowScenes.length === 0}
-              onClick={handleRunSequenceInChrome}
-              className="gk-btn gk-btn-tint w-full"
-            >
-              {busyAction === 'sequence' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Film className="w-4 h-4" />}
-              <span>
-                {busyAction === 'sequence'
-                  ? 'Отправляю по очереди...'
-                  : `Запустить все ${flowScenes.length || Math.round(flowDuration / 4)} сцен по очереди`}
-              </span>
-            </button>
-          </div>
-
-          {/* Generated Sequential 4-Second Scene Cards */}
-          {flowScenes.length > 0 && (
-            <div className="space-y-2.5 pt-2 border-t border-[#E6F5EC]">
-              <div className="flex items-center justify-between text-xs font-extrabold text-[#136B3D]">
-                <span>Последовательность отрывков ({flowScenes.length} × 4 сек = {flowScenes.length * 4}с)</span>
-                <span className="text-[11px] font-semibold text-[#5A856D]">Все промпты можно редактировать</span>
-              </div>
-              <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-1">
-                {flowScenes.map((scene) => (
-                  <div
-                    key={scene.scene_number}
-                    className={`rounded-2xl p-3.5 border space-y-2 transition-all ${
-                      activeSceneIdx === scene.scene_number
-                        ? 'bg-[#E8F9EF] border-[#32C374]'
-                        : 'bg-[#F5FCF7] border-[#D4EFE0]'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="h-6 px-2.5 rounded-lg bg-[#34C77B] text-white text-[11px] font-extrabold inline-flex items-center shrink-0 tabular-nums">
-                          #{scene.scene_number} · {scene.start_sec}–{scene.end_sec}с
-                        </span>
-                        <span className="text-xs font-extrabold text-[#0F3B24] truncate">{scene.role}</span>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleCopyPrompt(scene.prompt, scene.scene_number)}
-                          className="gk-btn gk-btn-sm gk-btn-white"
-                        >
-                          <Copy className="w-3.5 h-3.5 text-[#22A861]" />
-                          <span>Копировать</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyAction !== null}
-                          onClick={() => handleSendSingleScene(scene)}
-                          className="gk-btn gk-btn-sm gk-btn-tint"
-                        >
-                          {busyAction === `scene-${scene.scene_number}` ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Send className="w-3.5 h-3.5" />
-                          )}
-                          <span>В Flow</span>
-                        </button>
-                      </div>
-                    </div>
-                    <p className="text-[11.5px] font-semibold text-[#3A6A50]">{scene.ru_summary}</p>
-                    <textarea
-                      rows={3}
-                      value={scene.prompt}
-                      onChange={(e) => handleUpdateScenePrompt(scene.scene_number, e.target.value)}
-                      className="gk-textarea bg-white text-[11.5px] leading-relaxed"
-                    />
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Live Screenshot Mirror + Open Tabs */}
-        <div className="lg:col-span-5 space-y-4">
-          <div className="gk-card p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-display text-base font-extrabold text-[#0F3B24]">
-                Зеркало экрана Chrome LIVE
-              </h2>
-              <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-[#E8F9EF] text-[#136B3D] border border-[#B8EED0]">
-                Реальные скриншоты
-              </span>
-            </div>
-            <div className="aspect-video w-full rounded-2xl bg-[#F3FBF6] border border-[#D4EFE0] overflow-hidden flex items-center justify-center">
-              {liveShot ? (
-                <img src={liveShot} alt="Live Chrome Screenshot" className="w-full h-full object-contain" />
-              ) : (
-                <div className="p-6 text-center space-y-2">
-                  <Camera className="w-8 h-8 text-[#7ADFA7] mx-auto" />
-                  <p className="text-xs font-semibold text-[#4B7A60]">
-                    После подключения Chrome-Моста здесь появятся живые скриншоты вашего Chrome при генерации сцен Flow и публикации.
-                  </p>
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="gk-card p-5 space-y-2.5">
-            <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#4E7E64]">
-              Открытые вкладки Chrome ({tabs.length})
-            </div>
-            {loading ? (
-              <p className="text-xs text-[#5A856D]">Проверка вкладок...</p>
-            ) : tabs.length === 0 ? (
-              <p className="text-xs text-[#5A856D]">
-                Запустите «Запустити_Chrome_Міст.bat» на ПК — открытые вкладки вашего Chrome появятся здесь автоматически.
-              </p>
+          <div className="aspect-video w-full rounded-2xl bg-[#F3FBF6] border border-[#D4EFE0] overflow-hidden flex items-center justify-center">
+            {liveShot ? (
+              <img src={liveShot} alt="Live Chrome Screenshot" className="w-full h-full object-contain" />
             ) : (
-              <div className="space-y-1.5 max-h-52 overflow-y-auto">
-                {tabs.map((t, i) => (
-                  <div
-                    key={`${t.url}-${i}`}
-                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#F4FBF6] border border-[#DCF2E4] text-xs"
-                  >
-                    <span className="font-bold text-[#0F3B24] truncate">{t.title}</span>
-                    <span className="text-[11px] text-[#4E7E64] truncate max-w-[45%]">{t.url}</span>
-                  </div>
-                ))}
+              <div className="p-6 text-center space-y-2">
+                <Camera className="w-8 h-8 text-[#7ADFA7] mx-auto" />
+                <p className="text-xs font-semibold text-[#4B7A60]">
+                  Здесь отображается живой снимок экрана вашего Chrome при публикации и действиях агента.
+                </p>
               </div>
             )}
           </div>
         </div>
+
+        <div className="lg:col-span-5 gk-card p-5 space-y-3">
+          <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#4E7E64]">
+            Открытые вкладки Chrome ({tabs.length})
+          </div>
+          {loading ? (
+            <p className="text-xs text-[#5A856D]">Проверка вкладок...</p>
+          ) : tabs.length === 0 ? (
+            <p className="text-xs text-[#5A856D]">
+              Вкладки появятся сразу после подключения расширения Chrome (значок ON).
+            </p>
+          ) : (
+            <div className="space-y-1.5 max-h-72 overflow-y-auto">
+              {tabs.map((t, i) => (
+                <div
+                  key={`${t.url}-${i}`}
+                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#F4FBF6] border border-[#DCF2E4] text-xs"
+                >
+                  <span className="font-bold text-[#0F3B24] truncate">{t.title}</span>
+                  <span className="text-[11px] text-[#4E7E64] truncate max-w-[45%]">{t.url}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Optional Collapsible Google Flow / Veo 4-Second Planner */}
+      <section className="gk-card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#17874C]">
+              <Layers className="w-3.5 h-3.5" />
+              <span>Дополнительно · Google Flow / Veo (отрывки по 4с)</span>
+            </div>
+            <h2 className="font-display text-base font-extrabold text-[#0F3B24] mt-0.5">
+              Генератор 4-секундных промптов для Google Flow
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowFlowTool((v) => !v)}
+            className="gk-btn gk-btn-sm gk-btn-tint"
+          >
+            <span>{showFlowTool ? 'Скрыть' : 'Открыть инструмент Flow'}</span>
+          </button>
+        </div>
+
+        {showFlowTool && (
+          <div className="space-y-4 pt-2 border-t border-[#E6F5EC]">
+            <textarea
+              rows={3}
+              value={flowIdea}
+              onChange={(e) => setFlowIdea(e.target.value)}
+              className="gk-textarea"
+              placeholder="Опишите тему или сюжет вашего короткого видео (до 30 секунд)..."
+            />
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <label className="block space-y-1">
+                <span className="text-[11px] font-extrabold text-[#2A5D41]">Длина ролика (отрывки по 4с)</span>
+                <select
+                  value={flowDuration}
+                  onChange={(e) => setFlowDuration(Number(e.target.value))}
+                  className="gk-select"
+                >
+                  <option value={12}>12 сек → 3 сцены × 4с</option>
+                  <option value={16}>16 сек → 4 сцены × 4с</option>
+                  <option value={20}>20 сек → 5 сцен × 4с</option>
+                  <option value={24}>24 сек → 6 сцен × 4с</option>
+                  <option value={28}>28 сек → 7 сцен × 4с</option>
+                </select>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] font-extrabold text-[#2A5D41]">Визуальный стиль Flow</span>
+                <select
+                  value={flowStyle}
+                  onChange={(e) =>
+                    setFlowStyle(e.target.value as 'cinematic_nature' | 'pixar_3d' | 'minimal_studio' | 'ethereal_zen')
+                  }
+                  className="gk-select"
+                >
+                  <option value="cinematic_nature">Кинематографичный реализм</option>
+                  <option value="pixar_3d">3D-мультфильм (Pixar)</option>
+                  <option value="minimal_studio">Рекламная студия (товары)</option>
+                  <option value="ethereal_zen">Атмосферный неон</option>
+                </select>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] font-extrabold text-[#2A5D41]">Пауза между сценами</span>
+                <select
+                  value={flowDelay}
+                  onChange={(e) => setFlowDelay(Number(e.target.value))}
+                  className="gk-select"
+                >
+                  <option value={6}>6 сек (быстрая очередь)</option>
+                  <option value={10}>10 сек (рекомендуется)</option>
+                  <option value={18}>18 сек (спокойно)</option>
+                  <option value={30}>30 сек (ждать рендер)</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={handlePlanFlowScenes}
+                className="gk-btn gk-btn-primary w-full"
+              >
+                {busyAction === 'plan' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                <span>Разбить на сцены по 4с</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={busyAction !== null || flowScenes.length === 0}
+                onClick={handleRunSequenceInChrome}
+                className="gk-btn gk-btn-tint w-full"
+              >
+                {busyAction === 'sequence' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Film className="w-4 h-4" />}
+                <span>
+                  {busyAction === 'sequence'
+                    ? 'Отправляю по очереди...'
+                    : `Запустить все ${flowScenes.length || Math.round(flowDuration / 4)} сцен по очереди`}
+                </span>
+              </button>
+            </div>
+
+            {flowScenes.length > 0 && (
+              <div className="space-y-2.5 pt-2 border-t border-[#E6F5EC]">
+                <div className="flex items-center justify-between text-xs font-extrabold text-[#136B3D]">
+                  <span>Последовательность отрывков ({flowScenes.length} × 4 сек = {flowScenes.length * 4}с)</span>
+                  <span className="text-[11px] font-semibold text-[#5A856D]">Все промпты можно редактировать</span>
+                </div>
+                <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+                  {flowScenes.map((scene) => (
+                    <div
+                      key={scene.scene_number}
+                      className={`rounded-2xl p-3.5 border space-y-2 transition-all ${
+                        activeSceneIdx === scene.scene_number
+                          ? 'bg-[#E8F9EF] border-[#32C374]'
+                          : 'bg-[#F5FCF7] border-[#D4EFE0]'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="h-6 px-2.5 rounded-lg bg-[#34C77B] text-white text-[11px] font-extrabold inline-flex items-center shrink-0 tabular-nums">
+                            #{scene.scene_number} · {scene.start_sec}–{scene.end_sec}с
+                          </span>
+                          <span className="text-xs font-extrabold text-[#0F3B24] truncate">{scene.role}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleCopyPrompt(scene.prompt, scene.scene_number)}
+                            className="gk-btn gk-btn-sm gk-btn-white"
+                          >
+                            <Copy className="w-3.5 h-3.5 text-[#22A861]" />
+                            <span>Копировать</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() => handleSendSingleScene(scene)}
+                            className="gk-btn gk-btn-sm gk-btn-tint"
+                          >
+                            {busyAction === `scene-${scene.scene_number}` ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Send className="w-3.5 h-3.5" />
+                            )}
+                            <span>В Flow</span>
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-[11.5px] font-semibold text-[#3A6A50]">{scene.ru_summary}</p>
+                      <textarea
+                        rows={3}
+                        value={scene.prompt}
+                        onChange={(e) => handleUpdateScenePrompt(scene.scene_number, e.target.value)}
+                        className="gk-textarea bg-white text-[11.5px] leading-relaxed"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Logs */}

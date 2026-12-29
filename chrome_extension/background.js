@@ -1,4 +1,4 @@
-/* MindSpaseAi — Manifest V3 Chrome Live Agent (Smart Auto-Sleep: active ONLY when MindSpaseAi tab is open) */
+/* MindSpaseAi — Manifest V3 Chrome Live Agent v2 (Smart Auto-Sleep + Full TikTok/YouTube/Instagram Publisher + Background Scraper) */
 importScripts("default_server.js");
 
 let ws = null;
@@ -38,9 +38,7 @@ function getTargetHost(httpUrl) {
 function isMindSpaseTabUrl(url) {
   if (!url || !/^https?:\/\//i.test(url)) return false;
   try {
-    const u = new URL(url);
-    const targetHost = getTargetHost(serverUrl);
-    return u.host.toLowerCase() === targetHost;
+    return new URL(url).host.toLowerCase() === getTargetHost(serverUrl);
   } catch {
     return false;
   }
@@ -56,7 +54,6 @@ async function hasOpenAppTab() {
 }
 
 function updateBadge(state) {
-  // state: "on" | "connecting" | "sleep"
   isConnected = state === "on";
   try {
     if (state === "on") {
@@ -141,9 +138,47 @@ async function sendHeartbeat() {
   );
 }
 
-async function captureTabScreenshotBase64(windowId) {
+async function safeGetTab(tabId) {
   try {
-    const dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: "png" });
+    return await chrome.tabs.get(tabId);
+  } catch {
+    return null;
+  }
+}
+
+async function safeExec(tabId, func, args = []) {
+  const t = await safeGetTab(tabId);
+  if (!t) return { ok: false, error: "Вкладка была закрыта" };
+  try {
+    const res = await chrome.scripting.executeScript({
+      target: { tabId: t.id },
+      func,
+      args,
+    });
+    return { ok: true, result: res?.[0]?.result };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+}
+
+async function waitForPoll(tabId, func, args, timeoutMs = 18000, stepMs = 700) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const r = await safeExec(tabId, func, args);
+    if (!r.ok && r.error === "Вкладка была закрыта") return { ok: false, closed: true };
+    if (r.ok && r.result) return { ok: true, result: r.result };
+    await sleep(stepMs);
+  }
+  return { ok: false, timeout: true };
+}
+
+async function captureTabScreenshotBase64(tabId) {
+  try {
+    const t = await safeGetTab(tabId);
+    if (!t || !t.windowId) return "";
+    await chrome.tabs.update(t.id, { active: true });
+    await sleep(300);
+    const dataUrl = await chrome.tabs.captureVisibleTab(t.windowId, { format: "png" });
     if (dataUrl && dataUrl.includes(",")) {
       return dataUrl.split(",")[1];
     }
@@ -153,150 +188,138 @@ async function captureTabScreenshotBase64(windowId) {
   return "";
 }
 
-async function waitForTabComplete(tabId, timeoutMs = 20000) {
+async function waitForTabComplete(tabId, timeoutMs = 24000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    try {
-      const tab = await chrome.tabs.get(tabId);
-      if (tab && tab.status === "complete") return tab;
-    } catch {
-      return null;
-    }
-    await sleep(400);
+    const tab = await safeGetTab(tabId);
+    if (!tab) return null;
+    if (tab.status === "complete") return tab;
+    await sleep(450);
   }
-  try {
-    return await chrome.tabs.get(tabId);
-  } catch {
-    return null;
-  }
+  return await safeGetTab(tabId);
 }
 
-async function openOrFocusTab(targetUrl, matchPrefix = "") {
+async function openTab(targetUrl, { active = true, matchPrefix = "" } = {}) {
   if (matchPrefix) {
     const existing = await chrome.tabs.query({});
     const hit = existing.find((t) => t.url && t.url.includes(matchPrefix));
     if (hit && hit.id) {
-      await chrome.tabs.update(hit.id, { active: true });
-      if (hit.windowId) {
-        try {
-          await chrome.windows.update(hit.windowId, { focused: true });
-        } catch {
-          // ignore
+      if (active) {
+        await chrome.tabs.update(hit.id, { active: true });
+        if (hit.windowId) {
+          try {
+            await chrome.windows.update(hit.windowId, { focused: true });
+          } catch {
+            // ignore
+          }
         }
       }
       return hit;
     }
   }
-  const tab = await chrome.tabs.create({ url: targetUrl, active: true });
-  if (tab.windowId) {
+  const tab = await chrome.tabs.create({ url: targetUrl, active });
+  if (active && tab.windowId) {
     try {
       await chrome.windows.update(tab.windowId, { focused: true });
     } catch {
       // ignore
     }
   }
-  await waitForTabComplete(tab.id, 22000);
-  await sleep(1400);
-  return await chrome.tabs.get(tab.id);
+  const doneTab = await waitForTabComplete(tab.id, 24000);
+  await sleep(1200);
+  return doneTab || tab;
 }
 
-// Injected inside Google Flow page to reliably insert prompt (React/Angular-safe) and click Generate
-function injectedFillGoogleFlow(promptText, autoSubmit) {
-  const findPromptBox = () => {
-    const selectors = [
-      'textarea[placeholder*="Describe"]',
-      'textarea[placeholder*="prompt"]',
-      'textarea[aria-label*="prompt"]',
-      'textarea',
-      '[contenteditable="true"][role="textbox"]',
-      '[contenteditable="true"]',
-    ];
-    for (const sel of selectors) {
-      const nodes = Array.from(document.querySelectorAll(sel));
-      const visible = nodes.find((el) => {
-        const rect = el.getBoundingClientRect();
-        return rect.width > 80 && rect.height > 20;
-      });
-      if (visible) return visible;
-    }
-    return null;
-  };
+/* ==================== INJECTED PAGE HELPERS ==================== */
 
-  const box = findPromptBox();
-  if (!box) {
-    return { filled: false, submitted: false, reason: "Поле ввода промпта не найдено (войдите в Google Flow и откройте проект)." };
+function injectedFillGoogleFlow(promptText, autoSubmit) {
+  const selectors = [
+    'textarea[placeholder*="Describe"]',
+    'textarea[placeholder*="prompt"]',
+    'textarea[aria-label*="prompt"]',
+    "textarea",
+    '[contenteditable="true"][role="textbox"]',
+    '[contenteditable="true"]',
+  ];
+  let box = null;
+  for (const sel of selectors) {
+    const visible = Array.from(document.querySelectorAll(sel)).find((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 80 && r.height > 20;
+    });
+    if (visible) {
+      box = visible;
+      break;
+    }
   }
+  if (!box) return { filled: false, submitted: false, reason: "Поле ввода не найдено (войдите в Google Flow)." };
 
   box.focus();
   if (box.tagName === "TEXTAREA" || box.tagName === "INPUT") {
     const proto = box.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-    if (setter) {
-      setter.call(box, promptText);
-    } else {
-      box.value = promptText;
-    }
+    if (setter) setter.call(box, promptText);
+    else box.value = promptText;
     box.dispatchEvent(new Event("input", { bubbles: true }));
     box.dispatchEvent(new Event("change", { bubbles: true }));
   } else {
-    box.textContent = "";
-    try {
-      document.execCommand("selectAll", false, null);
-      document.execCommand("insertText", false, promptText);
-    } catch {
-      box.textContent = promptText;
-    }
+    document.execCommand("selectAll", false, null);
+    document.execCommand("insertText", false, promptText);
     box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: promptText }));
   }
 
   let submitted = false;
   if (autoSubmit) {
-    const buttons = Array.from(document.querySelectorAll("button"));
-    const submitBtn = buttons.find((b) => {
+    const btn = Array.from(document.querySelectorAll("button")).find((b) => {
       if (b.disabled) return false;
-      const rect = b.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return false;
+      const r = b.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return false;
       const txt = (b.innerText || b.getAttribute("aria-label") || b.getAttribute("title") || "").toLowerCase();
-      return (
-        txt.includes("generate") ||
-        txt.includes("create") ||
-        txt.includes("send") ||
-        txt.includes("arrow_forward") ||
-        txt.includes("создать") ||
-        txt.includes("сгенерировать")
-      );
+      return txt.includes("generate") || txt.includes("create") || txt.includes("send") || txt.includes("arrow_forward");
     });
-    if (submitBtn) {
-      submitBtn.click();
+    if (btn) {
+      btn.click();
       submitted = true;
     } else {
       box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
       submitted = true;
     }
   }
-
   return { filled: true, submitted };
 }
 
 function injectedScrapeTikTok(limit) {
-  window.scrollBy(0, 1200);
+  window.scrollBy(0, 1400);
   const out = [];
-  const seen = new Set();
+  const seenIds = new Set();
   for (const a of document.querySelectorAll('a[href*="/video/"]')) {
     const href = a.getAttribute("href") || "";
-    if (!href || seen.has(href)) continue;
-    seen.add(href);
-    const m = href.match(/@([^/]+)\/video\//);
-    const handle = m ? "@" + decodeURIComponent(m[1]) : "@tiktok";
-    const card = a.closest('[data-e2e="search_top-item"], [data-e2e="search-card-desc"], div') || a;
-    const txt = (card.innerText || a.getAttribute("title") || "").trim();
-    const title = (txt.split("\n")[0] || handle).slice(0, 120);
+    const m = href.match(/@([^/]+)\/video\/(\d+)/);
+    if (!m) continue;
+    const handle = "@" + decodeURIComponent(m[1]);
+    const vidId = m[2];
+    if (seenIds.has(vidId)) continue;
+    seenIds.add(vidId);
+
+    // Climb to real card container holding image alt (real caption!) + view count strong tag
+    let card = a.closest('[data-e2e="search_top-item"], [data-e2e="search-card-container"], [class*="DivItemContainer"], [class*="ItemContainer"]');
+    if (!card) card = a.parentElement?.parentElement?.parentElement || a.parentElement || a;
+
+    const imgAlt = card.querySelector("img[alt]")?.getAttribute("alt") || "";
+    const descEl = card.querySelector('[data-e2e="search-card-desc"], [data-e2e="search-card-video-caption"], h1, h2, span[class*="SpanText"]');
+    const viewsEl = card.querySelector('strong[data-e2e="video-views"], [data-e2e="search-card-like-container"] strong, strong');
+    const viewsRaw = (viewsEl?.innerText || card.innerText || "").trim();
+
+    let title = (descEl?.innerText || imgAlt || "").replace(/\s+/g, " ").trim();
+    if (!title || title.toLowerCase() === handle.toLowerCase()) title = imgAlt.trim();
+    title = title.slice(0, 120);
+
     out.push({
       platform: "tiktok",
       handle,
       title,
-      url: href.startsWith("http") ? href : "https://www.tiktok.com" + href,
-      views_raw: txt,
+      url: `https://www.tiktok.com/${handle}/video/${vidId}`,
+      views_raw: viewsRaw,
     });
     if (out.length >= limit) break;
   }
@@ -304,11 +327,11 @@ function injectedScrapeTikTok(limit) {
 }
 
 function injectedScrapeInstagram(limit) {
-  window.scrollBy(0, 900);
+  window.scrollBy(0, 1000);
   const out = [];
   const seen = new Set();
   for (const a of document.querySelectorAll('a[href*="/reel/"], a[href*="/p/"]')) {
-    const href = a.getAttribute("href") || "";
+    const href = (a.getAttribute("href") || "").split("?")[0];
     if (!href || seen.has(href)) continue;
     seen.add(href);
     const alt = a.querySelector("img")?.getAttribute("alt") || "Instagram Reel";
@@ -324,34 +347,383 @@ function injectedScrapeInstagram(limit) {
   return out;
 }
 
-function injectedUploadMp4AndFill(base64Data, filename, captionText) {
+function injectedFindFileInput() {
+  const direct = document.querySelector('input[type="file"]');
+  if (direct) return true;
+  for (const fr of document.querySelectorAll("iframe")) {
+    try {
+      if (fr.contentDocument?.querySelector('input[type="file"]')) return true;
+    } catch {
+      // cross-origin iframe
+    }
+  }
+  return false;
+}
+
+function injectedInjectFileMp4(base64Data, filename) {
   const bytes = Uint8Array.from(atob(base64Data), (c) => c.charCodeAt(0));
   const file = new File([bytes], filename, { type: "video/mp4" });
   const dt = new DataTransfer();
   dt.items.add(file);
 
-  const fileInput = document.querySelector('input[type="file"]');
-  let uploaded = false;
-  if (fileInput) {
-    fileInput.files = dt.files;
-    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    fileInput.dispatchEvent(new Event("input", { bubbles: true }));
-    uploaded = true;
+  let inp = document.querySelector('input[type="file"]');
+  if (!inp) {
+    for (const fr of document.querySelectorAll("iframe")) {
+      try {
+        const sub = fr.contentDocument?.querySelector('input[type="file"]');
+        if (sub) {
+          inp = sub;
+          break;
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+  if (!inp) return false;
+  inp.files = dt.files;
+  inp.dispatchEvent(new Event("change", { bubbles: true }));
+  inp.dispatchEvent(new Event("input", { bubbles: true }));
+  return true;
+}
+
+function injectedTikTokFillCaptionAndBoost(captionText, allowComments, allowDuet, allowStitch, stopBefore) {
+  const findInDocs = (sel) => {
+    const el = document.querySelector(sel);
+    if (el) return el;
+    for (const fr of document.querySelectorAll("iframe")) {
+      try {
+        const sub = fr.contentDocument?.querySelector(sel);
+        if (sub) return sub;
+      } catch {
+        // ignore
+      }
+    }
+    return null;
+  };
+
+  const editor =
+    findInDocs('.public-DraftEditor-content[contenteditable="true"]') ||
+    findInDocs('[contenteditable="true"][role="combobox"]') ||
+    findInDocs('[contenteditable="true"]');
+
+  if (!editor) return null; // keep polling until TikTok finishes file drop transition!
+
+  const doc = editor.ownerDocument || document;
+  editor.focus();
+  try {
+    doc.execCommand("selectAll", false, null);
+    doc.execCommand("delete", false, null);
+    const ok = doc.execCommand("insertText", false, captionText);
+    if (!ok) {
+      const dt = new DataTransfer();
+      dt.setData("text/plain", captionText);
+      editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    }
+  } catch {
+    editor.textContent = captionText;
+  }
+  editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: captionText }));
+
+  // Check boost toggles (Comments, Duet, Stitch)
+  const checkboxes = Array.from(doc.querySelectorAll('input[type="checkbox"]'));
+  for (const cb of checkboxes) {
+    const labelTxt = (cb.closest("label")?.innerText || cb.parentElement?.innerText || "").toLowerCase();
+    if (labelTxt.includes("коммент") || labelTxt.includes("comment") || labelTxt.includes("коментар")) {
+      if (cb.checked !== allowComments) cb.click();
+    } else if (labelTxt.includes("дуэт") || labelTxt.includes("duet") || labelTxt.includes("дует")) {
+      if (cb.checked !== allowDuet) cb.click();
+    } else if (labelTxt.includes("сшив") || labelTxt.includes("stitch") || labelTxt.includes("зшив")) {
+      if (cb.checked !== allowStitch) cb.click();
+    }
   }
 
-  let captionFilled = false;
-  const editor = document.querySelector('[contenteditable="true"], textarea');
-  if (editor && captionText) {
-    editor.focus();
-    if (editor.tagName === "TEXTAREA") {
-      editor.value = captionText;
-    } else {
-      editor.textContent = captionText;
+  // Locate Post button
+  const postBtn =
+    doc.querySelector('button[data-e2e="post_video_button"]') ||
+    Array.from(doc.querySelectorAll("button")).find((b) => {
+      const t = (b.innerText || "").trim().toLowerCase();
+      return t === "опубликовать" || t === "опублікувати" || t === "post" || t === "publish";
+    });
+
+  let posted = false;
+  if (postBtn) {
+    postBtn.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (!stopBefore && !postBtn.disabled) {
+      postBtn.click();
+      posted = true;
     }
-    editor.dispatchEvent(new Event("input", { bubbles: true }));
-    captionFilled = true;
   }
-  return { uploaded, captionFilled };
+
+  return { captionFilled: true, posted, hasPostButton: Boolean(postBtn) };
+}
+
+function injectedTikTokSelectCover() {
+  const doc = document;
+  const coverBtn = Array.from(doc.querySelectorAll("button, div[role='button'], span")).find((el) => {
+    const t = (el.innerText || "").trim().toLowerCase();
+    return t === "изменить обложку" || t === "edit cover" || t === "редагувати обкладинку";
+  });
+  if (!coverBtn) return false;
+  coverBtn.click();
+  setTimeout(() => {
+    const slider = doc.querySelector('input[type="range"]');
+    if (slider) {
+      const max = Number(slider.max || 100);
+      slider.value = String(Math.round(max * 0.35));
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+      slider.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    const confirmBtn = Array.from(doc.querySelectorAll("button")).find((b) => {
+      const t = (b.innerText || "").trim().toLowerCase();
+      return t === "подтвердить" || t === "confirm" || t === "сохранить" || t === "save" || t === "зберегти";
+    });
+    if (confirmBtn) confirmBtn.click();
+  }, 1200);
+  return true;
+}
+
+function injectedYouTubeOpenUpload() {
+  if (document.querySelector('input[type="file"]')) return "has_input";
+  const createBtn =
+    document.querySelector("ytcp-button#create-icon") ||
+    document.querySelector("#create-icon") ||
+    document.querySelector('[aria-label*="Создать"], [aria-label*="Create"], [aria-label*="Створити"]');
+  if (createBtn) {
+    createBtn.click();
+    setTimeout(() => {
+      const upItem =
+        document.querySelector("#text-item-0") ||
+        Array.from(document.querySelectorAll("tp-yt-paper-item, ytcp-ve")).find((el) => {
+          const t = (el.innerText || "").toLowerCase();
+          return t.includes("добавить видео") || t.includes("upload video") || t.includes("завантажити відео");
+        });
+      if (upItem) upItem.click();
+    }, 600);
+    return "clicked_create";
+  }
+  return false;
+}
+
+function injectedYouTubeFillMeta(titleText, descText, stopBefore) {
+  const boxes = Array.from(document.querySelectorAll('#textbox[contenteditable="true"]'));
+  if (boxes.length === 0) return null;
+
+  // Title box (index 0)
+  boxes[0].focus();
+  document.execCommand("selectAll", false, null);
+  document.execCommand("insertText", false, titleText.slice(0, 95));
+  boxes[0].dispatchEvent(new Event("input", { bubbles: true }));
+
+  // Description box (index 1)
+  if (boxes[1]) {
+    boxes[1].focus();
+    document.execCommand("selectAll", false, null);
+    document.execCommand("insertText", false, descText.slice(0, 4500));
+    boxes[1].dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  // Not made for kids
+  const notKids = document.querySelector('tp-yt-paper-radio-button[name="VIDEO_MADE_FOR_KIDS_NOT_MFK"]');
+  if (notKids) notKids.click();
+
+  // Advance wizard to Visibility step
+  let step = 0;
+  const adv = () => {
+    const nextBtn = document.querySelector("#next-button");
+    if (nextBtn && step < 3) {
+      nextBtn.click();
+      step += 1;
+      setTimeout(adv, 800);
+    } else {
+      const pubRadio = document.querySelector('tp-yt-paper-radio-button[name="PUBLIC"]');
+      if (pubRadio) pubRadio.click();
+      if (!stopBefore) {
+        setTimeout(() => {
+          const doneBtn = document.querySelector("#done-button");
+          if (doneBtn) doneBtn.click();
+        }, 700);
+      }
+    }
+  };
+  setTimeout(adv, 900);
+  return { filled: true };
+}
+
+function injectedInstagramClickCreate() {
+  if (document.querySelector('input[type="file"]')) return "has_input";
+  const svg =
+    document.querySelector('svg[aria-label*="New post"], svg[aria-label*="Новая публикация"], svg[aria-label*="Новий допис"], svg[aria-label*="Create"], svg[aria-label*="Создать"], svg[aria-label*="Створити"]');
+  const btn = svg?.closest("a, button, div[role='button']");
+  if (btn) {
+    btn.click();
+    return "clicked_create";
+  }
+  return false;
+}
+
+function injectedInstagramClickNextOrFill(captionText, stopBefore) {
+  const captionBox = document.querySelector('div[role="textbox"][contenteditable="true"], textarea[aria-label*="caption"], textarea[aria-label*="подпись"], textarea[aria-label*="підпис"]');
+  if (captionBox) {
+    captionBox.focus();
+    if (captionBox.tagName === "TEXTAREA") {
+      captionBox.value = captionText;
+      captionBox.dispatchEvent(new Event("input", { bubbles: true }));
+    } else {
+      document.execCommand("selectAll", false, null);
+      document.execCommand("insertText", false, captionText);
+      captionBox.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: captionText }));
+    }
+    let shared = false;
+    if (!stopBefore) {
+      const shareBtn = Array.from(document.querySelectorAll("div[role='button'], button")).find((b) => {
+        const t = (b.innerText || "").trim().toLowerCase();
+        return t === "поделиться" || t === "поширити" || t === "share";
+      });
+      if (shareBtn) {
+        shareBtn.click();
+        shared = true;
+      }
+    }
+    return { done: true, shared };
+  }
+  // Click Next / Далее / Далі on crop/filter steps
+  const nextBtn = Array.from(document.querySelectorAll("div[role='button'], button")).find((b) => {
+    const t = (b.innerText || "").trim().toLowerCase();
+    return t === "далее" || t === "далі" || t === "next";
+  });
+  if (nextBtn) {
+    nextBtn.click();
+    return { clickedNext: true };
+  }
+  return null;
+}
+
+/* ==================== MAIN JOB ROUTER ==================== */
+
+async function fetchMp4Base64(videoPath) {
+  const mp4Url = videoPath.startsWith("http") ? videoPath : `${normalizeServerUrl(serverUrl)}${videoPath}`;
+  const resp = await fetch(mp4Url);
+  if (!resp.ok) throw new Error(`Не удалось скачать MP4 с сервера (HTTP ${resp.status})`);
+  const buf = await resp.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+async function handlePublishLive(params) {
+  const plat = String(params.platform || "tiktok");
+  const videoPath = String(params.video_url || "");
+  const title = String(params.title || "");
+  const caption = String(params.caption || "");
+  const hashtags = Array.isArray(params.hashtags) ? params.hashtags : [];
+  const allowComments = Boolean(params.allow_comments ?? true);
+  const allowDuet = Boolean(params.allow_duet ?? true);
+  const allowStitch = Boolean(params.allow_stitch ?? true);
+  const stopBefore = Boolean(params.stop_before_publish ?? true);
+
+  const fullCaption = caption.includes("#") ? caption : `${title}\n\n${hashtags.join(" ")}`.trim();
+  const b64Mp4 = await fetchMp4Base64(videoPath);
+
+  if (plat === "tiktok") {
+    lastJobText = "TikTok: загрузка MP4 и заполнение...";
+    const tab = await openTab("https://www.tiktok.com/tiktokstudio/upload", { active: true });
+    const hasInp = await waitForPoll(tab.id, injectedFindFileInput, [], 16000, 700);
+    if (!hasInp.ok) {
+      const shot = await captureTabScreenshotBase64(tab.id);
+      return { ok: false, error: "TikTok Studio не показал поле загрузки (войдите в аккаунт TikTok в этом Chrome).", screenshot_b64: shot };
+    }
+    await safeExec(tab.id, injectedInjectFileMp4, [b64Mp4, "mindspaseai_tiktok.mp4"]);
+    await sleep(3000);
+
+    // Wait up to 24s for TikTok Studio editor to appear, then fill caption + hashtags + boost toggles!
+    const filled = await waitForPoll(
+      tab.id,
+      injectedTikTokFillCaptionAndBoost,
+      [fullCaption.slice(0, 2100), allowComments, allowDuet, allowStitch, stopBefore],
+      24000,
+      1200,
+    );
+    if (filled.ok) {
+      await safeExec(tab.id, injectedTikTokSelectCover, []);
+      await sleep(2200);
+    }
+    const shot = await captureTabScreenshotBase64(tab.id);
+    const liveTab = await safeGetTab(tab.id);
+    return {
+      ok: true,
+      status: !stopBefore && filled.result?.posted ? "published" : "ready_for_click",
+      public_url: liveTab?.url || "https://www.tiktok.com/tiktokstudio/upload",
+      restrictions: filled.ok
+        ? (stopBefore
+            ? "TikTok: MP4 загружен, название + хештеги + #CreatorSearchInsights + буст-галочки и обложка готовы — нажмите «Опубликовать»."
+            : "TikTok: ролик отправлен на публикацию!")
+        : "TikTok: MP4 загружен, но форма описания ещё обрабатывается — проверьте вкладку TikTok Studio.",
+      screenshot_b64: shot,
+    };
+  }
+
+  if (plat === "youtube") {
+    lastJobText = "YouTube Shorts: открытие загрузки...";
+    const tab = await openTab("https://studio.youtube.com/", { active: true });
+    await waitForPoll(tab.id, injectedYouTubeOpenUpload, [], 14000, 900);
+    const hasInp = await waitForPoll(tab.id, injectedFindFileInput, [], 14000, 700);
+    if (!hasInp.ok) {
+      const shot = await captureTabScreenshotBase64(tab.id);
+      return { ok: false, error: "YouTube Studio не открыл окно загрузки (проверьте вход в YouTube аккаунт).", screenshot_b64: shot };
+    }
+    await safeExec(tab.id, injectedInjectFileMp4, [b64Mp4, "mindspaseai_shorts.mp4"]);
+    await sleep(3000);
+    const filled = await waitForPoll(tab.id, injectedYouTubeFillMeta, [title, fullCaption, stopBefore], 20000, 1000);
+    await sleep(3800);
+    const shot = await captureTabScreenshotBase64(tab.id);
+    const liveTab = await safeGetTab(tab.id);
+    return {
+      ok: true,
+      status: !stopBefore && filled.ok ? "published" : "ready_for_click",
+      public_url: liveTab?.url || "https://studio.youtube.com/",
+      restrictions: filled.ok
+        ? "YouTube Shorts: MP4 загружен, название + описание + хештеги и «Не для детей» заполнены!"
+        : "YouTube Shorts: MP4 загружен, завершите заполнение во вкладке YouTube Studio.",
+      screenshot_b64: shot,
+    };
+  }
+
+  // Instagram Reels
+  lastJobText = "Instagram Reels: загрузка и подпись...";
+  const tab = await openTab("https://www.instagram.com/", { active: true });
+  await waitForPoll(tab.id, injectedInstagramClickCreate, [], 14000, 900);
+  const hasInp = await waitForPoll(tab.id, injectedFindFileInput, [], 12000, 700);
+  if (!hasInp.ok) {
+    const shot = await captureTabScreenshotBase64(tab.id);
+    return { ok: false, error: "Instagram не открыл окно «Создать» (проверьте вход в Instagram в этом Chrome).", screenshot_b64: shot };
+  }
+  await safeExec(tab.id, injectedInjectFileMp4, [b64Mp4, "mindspaseai_reels.mp4"]);
+  await sleep(2500);
+  let igDone = false;
+  for (let step = 0; step < 6; step++) {
+    const r = await safeExec(tab.id, injectedInstagramClickNextOrFill, [fullCaption.slice(0, 2100), stopBefore]);
+    if (r.ok && r.result?.done) {
+      igDone = true;
+      break;
+    }
+    await sleep(1600);
+  }
+  const shot = await captureTabScreenshotBase64(tab.id);
+  const liveTab = await safeGetTab(tab.id);
+  return {
+    ok: true,
+    status: !stopBefore && igDone ? "published" : "ready_for_click",
+    public_url: liveTab?.url || "https://www.instagram.com/",
+    restrictions: igDone
+      ? "Instagram Reels: видео загружено, шаги пройдены, подпись и 4 хештега вписаны!"
+      : "Instagram Reels: файл загружен — нажмите «Далее» во вкладке Instagram.",
+    screenshot_b64: shot,
+  };
 }
 
 async function handleJob(action, params) {
@@ -360,40 +732,36 @@ async function handleJob(action, params) {
     if (action === "screenshot") {
       const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       if (!active) return { ok: false, error: "Нет активной вкладки Chrome." };
-      const b64 = await captureTabScreenshotBase64(active.windowId);
+      const b64 = await captureTabScreenshotBase64(active.id);
       return { ok: Boolean(b64), title: active.title || "", url: active.url || "", screenshot_b64: b64, error: b64 ? "" : "Откройте обычную веб-страницу (не chrome://)." };
     }
 
     if (action === "navigate") {
       const url = String(params.url || "https://www.tiktok.com/tiktokstudio/upload");
-      const tab = await openOrFocusTab(url);
-      const b64 = await captureTabScreenshotBase64(tab.windowId);
+      const tab = await openTab(url, { active: true });
+      const b64 = await captureTabScreenshotBase64(tab.id);
       return { ok: true, title: tab.title || url, url: tab.url || url, screenshot_b64: b64 };
     }
 
     if (action === "google_flow") {
       const prompt = String(params.prompt || "");
       const autoSubmit = Boolean(params.auto_submit ?? true);
-      const tab = await openOrFocusTab("https://labs.google/fx/tools/flow", "labs.google");
+      const tab = await openTab("https://labs.google/fx/tools/flow", { active: true, matchPrefix: "labs.google" });
       await sleep(1200);
-      const [execRes] = await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        func: injectedFillGoogleFlow,
-        args: [prompt, autoSubmit],
-      });
-      const r = execRes?.result || { filled: false, submitted: false };
+      const execRes = await safeExec(tab.id, injectedFillGoogleFlow, [prompt, autoSubmit]);
+      const r = execRes.result || { filled: false, submitted: false };
       await sleep(900);
-      const b64 = await captureTabScreenshotBase64(tab.windowId);
+      const b64 = await captureTabScreenshotBase64(tab.id);
       return {
         ok: true,
         filled: r.filled,
         submitted: r.submitted,
         url: tab.url,
         message: r.submitted
-          ? "Сцена (4с) вставлена и отправлена в генерацию Google Flow!"
+          ? "Сцена (4с) вставлена и отправлена в Google Flow!"
           : r.filled
             ? "Промпт вставлен в Google Flow!"
-            : r.reason || "Google Flow открыт — войдите в аккаунт и откройте проект.",
+            : r.reason || "Google Flow открыт — войдите в аккаунт.",
         screenshot_b64: b64,
       };
     }
@@ -402,31 +770,24 @@ async function handleJob(action, params) {
       const prompts = Array.isArray(params.prompts) ? params.prompts.filter((p) => String(p).trim()) : [];
       const autoSubmit = Boolean(params.auto_submit ?? true);
       const delaySec = Math.max(3, Number(params.delay_sec || 10));
-      const tab = await openOrFocusTab("https://labs.google/fx/tools/flow", "labs.google");
+      const tab = await openTab("https://labs.google/fx/tools/flow", { active: true, matchPrefix: "labs.google" });
       await sleep(1500);
-
       const completed = [];
       let lastShot = "";
       for (let i = 0; i < prompts.length; i++) {
         lastJobText = `Google Flow: сцена ${i + 1}/${prompts.length} (4с)`;
-        const [execRes] = await chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          func: injectedFillGoogleFlow,
-          args: [String(prompts[i]), autoSubmit],
-        });
-        const r = execRes?.result || { filled: false, submitted: false };
+        const execRes = await safeExec(tab.id, injectedFillGoogleFlow, [String(prompts[i]), autoSubmit]);
+        const r = execRes.result || { filled: false, submitted: false };
         await sleep(900);
-        lastShot = await captureTabScreenshotBase64(tab.windowId);
+        lastShot = await captureTabScreenshotBase64(tab.id);
         completed.push({ scene_number: i + 1, filled: r.filled, submitted: r.submitted });
-        if (i < prompts.length - 1) {
-          await sleep(delaySec * 1000);
-        }
+        if (i < prompts.length - 1) await sleep(delaySec * 1000);
       }
       return {
         ok: true,
         completed_count: completed.length,
         scenes: completed,
-        message: `Отправлено ${completed.length}/${prompts.length} сцен по 4с по очереди в Google Flow!`,
+        message: `Отправлено ${completed.length}/${prompts.length} сцен по 4с в Google Flow!`,
         screenshot_b64: lastShot,
       };
     }
@@ -439,77 +800,30 @@ async function handleJob(action, params) {
       let lastShot = "";
 
       for (const plat of platforms) {
-        if (plat === "tiktok") {
-          const tab = await openOrFocusTab(`https://www.tiktok.com/search?q=${encodeURIComponent(query)}`);
-          await sleep(2800);
-          const [res] = await chrome.scripting.executeScript({
-            target: { tabId: tab.id },
-            func: injectedScrapeTikTok,
-            args: [limit],
-          });
-          if (Array.isArray(res?.result)) items.push(...res.result);
-          lastShot = await captureTabScreenshotBase64(tab.windowId);
-        } else if (plat === "instagram") {
-          const tag = query.split(/\s+/)[0].replace(/[^a-zA-Z0-9а-яА-ЯёЁ_]/g, "") || "психология";
-          const tab = await openOrFocusTab(`https://www.instagram.com/explore/tags/${encodeURIComponent(tag)}/`);
-          await sleep(2800);
-          const [res] = await chrome.scripting.executeScript({
-            target: { tabId: tab.id },
-            func: injectedScrapeInstagram,
-            args: [limit],
-          });
-          if (Array.isArray(res?.result)) items.push(...res.result);
-          lastShot = await captureTabScreenshotBase64(tab.windowId);
+        // Open in background tab so it doesn't hijack the user's screen, then auto-close!
+        const url =
+          plat === "tiktok"
+            ? `https://www.tiktok.com/search?q=${encodeURIComponent(query)}`
+            : `https://www.instagram.com/explore/tags/${encodeURIComponent(query.split(/\s+/)[0].replace(/[^a-zA-Z0-9а-яА-ЯёЁ_]/g, "") || "психология")}/`;
+        const tab = await openTab(url, { active: false });
+        await sleep(3200);
+        const fn = plat === "tiktok" ? injectedScrapeTikTok : injectedScrapeInstagram;
+        const r1 = await safeExec(tab.id, fn, [limit]);
+        await sleep(1400);
+        const r2 = await safeExec(tab.id, fn, [limit]);
+        const merged = Array.isArray(r2.result) && r2.result.length >= (r1.result?.length || 0) ? r2.result : r1.result || [];
+        items.push(...merged);
+        try {
+          await chrome.tabs.remove(tab.id);
+        } catch {
+          // ignore
         }
       }
       return { ok: true, items, screenshot_b64: lastShot };
     }
 
     if (action === "publish_live") {
-      const plat = String(params.platform || "tiktok");
-      const videoPath = String(params.video_url || "");
-      const caption = String(params.caption || "");
-      const title = String(params.title || "");
-      const stopBefore = Boolean(params.stop_before_publish ?? true);
-
-      const mp4Url = videoPath.startsWith("http") ? videoPath : `${normalizeServerUrl(serverUrl)}${videoPath}`;
-      const resp = await fetch(mp4Url);
-      if (!resp.ok) return { ok: false, error: `Не удалось скачать MP4 (${resp.status})` };
-      const buf = await resp.arrayBuffer();
-      const bytes = new Uint8Array(buf);
-      let bin = "";
-      const chunk = 0x8000;
-      for (let i = 0; i < bytes.length; i += chunk) {
-        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-      }
-      const b64Mp4 = btoa(bin);
-
-      const targetUrl =
-        plat === "tiktok"
-          ? "https://www.tiktok.com/tiktokstudio/upload"
-          : plat === "youtube"
-            ? "https://studio.youtube.com/"
-            : "https://www.instagram.com/";
-      const tab = await openOrFocusTab(targetUrl);
-      await sleep(2500);
-
-      const [execRes] = await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        func: injectedUploadMp4AndFill,
-        args: [b64Mp4, `mindspaseai_${plat}.mp4`, plat === "youtube" ? title : caption],
-      });
-      await sleep(1800);
-      const b64Shot = await captureTabScreenshotBase64(tab.windowId);
-      const r = execRes?.result || {};
-      return {
-        ok: true,
-        status: stopBefore ? "ready_for_click" : "published",
-        public_url: tab.url || targetUrl,
-        restrictions: r.uploaded
-          ? `${plat.toUpperCase()}: MP4 загружен в форму через расширение, подпись заполнена!`
-          : `${plat.toUpperCase()}: вкладка открыта — выберите файл или войдите в аккаунт.`,
-        screenshot_b64: b64Shot,
-      };
+      return await handlePublishLive(params);
     }
 
     return { ok: false, error: `Неизвестная команда: ${action}` };
@@ -552,7 +866,6 @@ async function syncLifecycleAndConnect() {
     return;
   }
 
-  // Ensure lightweight 1-minute keepalive ONLY while MindSpaseAi tab is open
   try {
     chrome.alarms.create("mindspase_keepalive", { periodInMinutes: 1.0 });
   } catch {
@@ -625,7 +938,6 @@ async function syncLifecycleAndConnect() {
   };
 }
 
-// Wake up ONLY when user opens/switches to MindSpaseAi tab, and go straight to sleep when closed!
 chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
   if (changeInfo.url || changeInfo.status === "complete") {
     if (isMindSpaseTabUrl(tab?.url)) {
@@ -702,5 +1014,4 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   return false;
 });
 
-// Check once on SW wake
 syncLifecycleAndConnect();

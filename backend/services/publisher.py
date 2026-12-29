@@ -188,9 +188,13 @@ async def publish_videos_async(
                             "video_url": vid.get("video_url") or "",
                             "title": adapted_title,
                             "caption": adapted_desc,
-                            "stop_before_publish": boost.get("stop_before_publish", True),
+                            "hashtags": hashtags,
+                            "allow_comments": bool(boost.get("allow_comments", True)),
+                            "allow_duet": bool(boost.get("allow_duet", True)),
+                            "allow_stitch": bool(boost.get("allow_stitch", True)),
+                            "stop_before_publish": bool(boost.get("stop_before_publish", True)),
                         },
-                        timeout=90.0,
+                        timeout=120.0,
                     )
                 else:
                     pw_res = await publish_video_via_playwright(
@@ -214,7 +218,7 @@ async def publish_videos_async(
                     visibility = "pending"
                     err_txt = pw_res.get("error", "Ошибка Playwright")
                     if "Executable doesn't exist" in err_txt or "chrome-linux" in err_txt:
-                        err_txt = "На облачном сервере Render нет локального Chrome. Откройте вкладку «Браузер LIVE» → скачайте Chrome-Мост (.zip) и запустите Запустити_Chrome_Міст.bat на вашем ПК."
+                        err_txt = "Установите расширение MindSpaseAi для Chrome (вкладка «Браузер LIVE» → Расширение Chrome .zip) и откройте сайт, чтобы значок стал ON."
                     restrictions = err_txt
 
             elif effective_mode == "live_api":
